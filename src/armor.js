@@ -184,6 +184,10 @@ function shell(parent, mat, rows, power = 0.84, segments = 16, arc = Math.PI, tu
 
 // Parametric 3D beveled armor plate with automatic outward normal check and optional enclosed back.
 function panel(parent, mat, uSegs, vSegs, fn, thick = 0.01, inside = [0, 0, 0], closedBack = false) {
+  if (activeLod > 0) {
+    uSegs = Math.max(2, Math.round(uSegs * 0.5));
+    vSegs = Math.max(2, Math.round(vSegs * 0.5));
+  }
   const xyz = [],
     uv = [],
     indices = [];
@@ -302,8 +306,10 @@ function panel(parent, mat, uSegs, vSegs, fn, thick = 0.01, inside = [0, 0, 0], 
   return addMesh(parent, mat, xyz, uv, indices);
 }
 
-const bearing = new CylinderGeometry(1, 1, 1, 14);
-const earRing = new TorusGeometry(0.025, 0.0018, 5, 16);
+const bearing = new CylinderGeometry(1, 1, 1, 12);
+const bearingLow = new CylinderGeometry(1, 1, 1, 7);
+const earRing = new TorusGeometry(0.025, 0.0018, 5, 14);
+const earRingLow = new TorusGeometry(0.025, 0.0018, 4, 9);
 
 // Sleek aerodynamic combat helmet sculpted after flagship Gridlash art (~24 cm tall, y in 1.586..1.835):
 // Faceted clearcoat armor crown & swept prow faceplate, recessed obsidian visor channel with razor glowing V-optic,
@@ -357,6 +363,7 @@ export function helmetShell(group, suit, lod = 0) {
   // Razor-sharp glowing angled V-visor optic tucked inside the recessed dark channel.
   const visorSpan = bot ? 1.14 : 1.04;
   const addVisorSlit = (mat, halfH, pad, segs = 16) => {
+    if (activeLod > 0) segs = 8;
     const xyz = [],
       uv = [],
       indices = [];
@@ -505,14 +512,14 @@ export function helmetShell(group, suit, lod = 0) {
     // Flush circular machined ear acoustic pods (signature of lobby.jpg & versus.jpg!).
     const disc = (a, b, r, m) => {
       const part = rod(group, [sign * a, 1.732 + dy, 0.01], [sign * b, 1.732 + dy, 0.01], r, m);
-      part.geometry = bearing;
+      part.geometry = activeLod > 0 ? bearingLow : bearing;
     };
     disc(0.082, 0.097, 0.036, gunmetalDark);
     if (activeLod === 0) {
       disc(0.096, 0.102, 0.033, alloy);
       disc(0.101, 0.104, 0.027, gunmetalDark);
       disc(0.1035, 0.1055, 0.016, trim);
-      const ring = new Mesh(earRing, halo);
+      const ring = new Mesh(activeLod > 0 ? earRingLow : earRing, halo);
       ring.rotation.y = Math.PI / 2;
       ring.position.set(sign * 0.103, 1.732 + dy, 0.01);
       group.add(ring);

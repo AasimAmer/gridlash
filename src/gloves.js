@@ -179,30 +179,27 @@ const { weaveMap, weaveBump, metalBump } = buildFirstPersonTextures();
 // First-person AAA aerospace exosuit materials (multi-material contrast — NO plastic-blue monotony!):
 // Deep anodized clearcoat sapphire-cobalt + crisp satin Aero-Ceramic White bevels + cold brushed titanium
 // + dark anodized gunmetal frame + carbon-hex ballistic Kevlar sleeve.
-const armorShell = new MeshPhysicalMaterial({
+const armorShell = new MeshStandardMaterial({
   color: 0x184cc2,
-  roughness: 0.24,
-  metalness: 0.38,
-  clearcoat: 0.88,
-  clearcoatRoughness: 0.14,
+  roughness: 0.2,
+  metalness: 0.44,
+  envMapIntensity: 1.35,
   normalMap: metalBump,
   normalScale: new Vector2(0.14, 0.14),
 });
-const armorAccent = new MeshPhysicalMaterial({
+const armorAccent = new MeshStandardMaterial({
   color: 0x2f6be8,
-  roughness: 0.22,
-  metalness: 0.44,
-  clearcoat: 0.82,
-  clearcoatRoughness: 0.15,
+  roughness: 0.19,
+  metalness: 0.48,
+  envMapIntensity: 1.35,
   normalMap: metalBump,
   normalScale: new Vector2(0.12, 0.12),
 });
-const armorCeramic = new MeshPhysicalMaterial({
+const armorCeramic = new MeshStandardMaterial({
   color: 0xe6eef6,
-  roughness: 0.26,
-  metalness: 0.14,
-  clearcoat: 0.72,
-  clearcoatRoughness: 0.16,
+  roughness: 0.22,
+  metalness: 0.18,
+  envMapIntensity: 1.3,
   normalMap: metalBump,
   normalScale: new Vector2(0.09, 0.09),
 });
@@ -262,12 +259,11 @@ const rubberPad = new MeshStandardMaterial({
   roughness: 0.9,
   metalness: 0.06,
 });
-const visorScreen = new MeshPhysicalMaterial({
+const visorScreen = new MeshStandardMaterial({
   color: 0x070d18,
   roughness: 0.06,
-  metalness: 0.88,
-  clearcoat: 1.0,
-  clearcoatRoughness: 0.05,
+  metalness: 0.9,
+  envMapIntensity: 1.5,
 });
 const opticCyan = new MeshStandardMaterial({
   color: 0xbcfaff,
@@ -282,10 +278,11 @@ const stencilWhite = new MeshStandardMaterial({
 });
 
 export function setGloveMaterialQuality(usePhysical = true, useMaps = true) {
-  armorShell.clearcoat = usePhysical ? 0.88 : 0;
-  armorAccent.clearcoat = usePhysical ? 0.82 : 0;
-  armorCeramic.clearcoat = usePhysical ? 0.72 : 0;
-  visorScreen.clearcoat = usePhysical ? 1.0 : 0;
+  const boost = usePhysical ? 1.45 : 1.25;
+  armorShell.envMapIntensity = boost;
+  armorAccent.envMapIntensity = boost;
+  armorCeramic.envMapIntensity = usePhysical ? 1.4 : 1.2;
+  visorScreen.envMapIntensity = usePhysical ? 1.65 : 1.35;
   const nMap = useMaps ? metalBump : null;
   for (const m of [armorShell, armorAccent, armorCeramic, armorTrim, gunmetal, alloy, titanium]) {
     if (m.normalMap !== nMap) {
@@ -305,7 +302,7 @@ export function setGloveMaterialQuality(usePhysical = true, useMaps = true) {
 const signedPower = (x, p) => Math.sign(x) * Math.pow(Math.abs(x), p);
 
 // Anatomical elliptical/faceted sleeve loft along the forearm (+Z toward elbow).
-function sleeve(group, rings, material, start = 0, end = Math.PI * 2, power = 0.92, segs = 22) {
+function sleeve(group, rings, material, start = 0, end = Math.PI * 2, power = 0.92, segs = 14) {
   const vertices = [],
     uv = [],
     indices = [];

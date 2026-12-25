@@ -2,7 +2,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Box3, Group } from 'three';
 import { DEFAULT_SAVE, QUALITY_IDS, QUALITY_PRESETS, WEAPON_IDS, qualityPreset } from '../src/config.js';
-import { attachActorLOD, batchActor, batchWeapon, buildRemoteWeapon, setActorLOD } from '../src/batching.js';
+import {
+  attachActorLOD,
+  batchActor,
+  batchWeapon,
+  buildRemoteWeapon,
+  setActorLOD,
+  setActorShaderLite,
+  skinActor,
+} from '../src/batching.js';
+import { scanMaterials } from '../src/effects.js';
+import { Vector4 } from 'three';
 import { createCharacter, createViewWeapon } from '../src/models.js';
 import { Effects } from '../src/effects.js';
 
@@ -46,23 +56,57 @@ test('Character LOD1 cuts geometry significantly while preserving helmet bounds'
   }
 });
 
-test('buildRemoteWeapon compacts every firearm into <= 4 third-person draw calls', () => {
+test('buildRemoteWeapon compacts every firearm into <= 4 third-person draw calls and < 500 tris', () => {
   for (const id of WEAPON_IDS) {
     if (id === 'hands') continue;
     const fp = batchWeapon(createViewWeapon(id));
     const rw = buildRemoteWeapon(fp, id);
     let meshes = 0;
-    rw.item.traverse((o) => {
-      if (o.isMesh) meshes++;
-    });
-    if (rw.cellTemplate) {
-      rw.cellTemplate.traverse((o) => {
-        if (o.isMesh) meshes++;
+    let tris = 0;
+    const count = (root) =>
+      root.traverse((o) => {
+        if (!o.isMesh) return;
+        meshes++;
+        const g = o.geometry;
+        tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
       });
-    }
+    count(rw.item);
+    if (rw.cellTemplate) count(rw.cellTemplate);
     assert.ok(meshes >= 1 && meshes <= 4, `${id}: expected 1..4 3P meshes, got ${meshes}`);
+    assert.ok(tris < 500, `${id}: expected < 500 3P tris, got ${tris}`);
     assert.equal(rw.grips.length, 2);
   }
+});
+
+test('skinActor collapses character into 2 SkinnedMeshes and armor-lite cache key activates properly', () => {
+  const model = batchActor(createCharacter('red', 0), 0);
+  attachActorLOD(model, 'red', createCharacter);
+  skinActor(model);
+  const skinned = [];
+  model.traverse((o) => {
+    if (o.isSkinnedMesh) skinned.push(o);
+  });
+  assert.equal(skinned.length, 2, 'expected armorSkin + glowSkin');
+  const tris0 = countTris(model.userData.armorSkin);
+  setActorLOD(model, true);
+  const tris1 = countTris(model.userData.armorSkin);
+  assert.ok(tris1 < tris0 * 0.72, `expected skinned LOD1 (${tris1}) < 72% of LOD0 (${tris0})`);
+  setActorLOD(model, false);
+
+  const scan = { value: new Vector4(1, 0, 0, 100) };
+  const hitO = { value: new Vector4(0, 0, 0, 1) };
+  const hitT = { value: new Vector4(0, 0, 0, 0) };
+  scanMaterials(model, scan, true, hitO, hitT);
+  setActorShaderLite(model, true);
+  assert.ok(
+    model.userData.armorSkin.material.customProgramCacheKey().startsWith('armor-lite'),
+    `expected armor-lite cache key, got ${model.userData.armorSkin.material.customProgramCacheKey()}`,
+  );
+  setActorShaderLite(model, false);
+  assert.ok(
+    model.userData.armorSkin.material.customProgramCacheKey().startsWith('armor-full'),
+    `expected armor-full cache key, got ${model.userData.armorSkin.material.customProgramCacheKey()}`,
+  );
 });
 
 test('Effects tier 0 caps active particle count at 350 and preserves .low compatibility', () => {

@@ -17,6 +17,78 @@ const put = (id, value) => {
 };
 const pad = (v) => String(v).padStart(2, '0');
 export class HUD {
+  put(id, value) {
+    const s = String(value);
+    if (this.textCache && this.textCache[id] === s) return;
+    const e = this.nodes?.[id] || $(id);
+    if (!e) return;
+    if (this.textCache) this.textCache[id] = s;
+    if (e.textContent !== s) e.textContent = s;
+  }
+  buildRadarBase(area) {
+    if (typeof document === 'undefined') return null;
+    const base = document.createElement('canvas');
+    base.width = base.height = 180;
+    const c = base.getContext('2d');
+    if (!c) return null;
+    c.translate(90, 90);
+    const scale = 85 / area.depth;
+    c.fillStyle = '#0e2244';
+    c.fillRect(-90, -90, 180, 180);
+    c.strokeStyle = 'rgba(66, 242, 255, 0.22)';
+    c.lineWidth = 1;
+    for (const r of [34, 68]) {
+      c.beginPath();
+      c.arc(0, 0, r, 0, Math.PI * 2);
+      c.stroke();
+    }
+    c.beginPath();
+    c.moveTo(-88, 0);
+    c.lineTo(88, 0);
+    c.moveTo(0, -88);
+    c.lineTo(0, 88);
+    c.stroke();
+    c.fillStyle = 'rgba(220, 240, 255, 0.08)';
+    c.fillRect(-area.bounds * scale, -85, area.bounds * 2 * scale, 170);
+    c.strokeStyle = 'rgba(66, 242, 255, 0.36)';
+    c.lineWidth = 1;
+    c.strokeRect(-area.bounds * scale, -85, area.bounds * 2 * scale, 170);
+    for (const { min, max, slope, deck } of area.colliders) {
+      if (min.y > 5) continue;
+      if (slope || deck) {
+        const x = min.x * scale,
+          z = min.z * scale,
+          w = (max.x - min.x) * scale,
+          d = (max.z - min.z) * scale;
+        c.fillStyle = slope
+          ? 'rgba(31, 111, 138, 0.72)'
+          : min.y > 0
+            ? 'rgba(54, 232, 255, 0.18)'
+            : 'rgba(54, 232, 255, 0.36)';
+        c.fillRect(x, z, w, d);
+        c.strokeStyle = 'rgba(54, 232, 255, 0.78)';
+        c.lineWidth = 0.85;
+        c.strokeRect(x, z, w, d);
+        if (slope) {
+          c.save();
+          c.translate(x + w / 2, z + d / 2);
+          c.rotate((slope.axis === 'x' ? Math.PI / 2 : Math.PI) + (slope.grade > 0 ? 0 : Math.PI));
+          c.beginPath();
+          c.moveTo(-3.2, 1.6);
+          c.lineTo(0, -1.6);
+          c.lineTo(3.2, 1.6);
+          c.lineWidth = 1.6;
+          c.strokeStyle = '#d9ff2e';
+          c.stroke();
+          c.restore();
+        }
+        continue;
+      }
+      c.fillStyle = max.y < 1.5 ? 'rgba(115, 133, 159, 0.56)' : 'rgba(218, 230, 244, 0.78)';
+      c.fillRect(min.x * scale, min.z * scale, (max.x - min.x) * scale, (max.z - min.z) * scale);
+    }
+    return base;
+  }
   bindings(map) {
     const label = (id) => hint(map, id);
     this.reloadKey = label('KeyR');
@@ -56,8 +128,8 @@ export class HUD {
     $('death-screen').hidden = true;
     this.angle = 0;
     $('killfeed').replaceChildren();
-    put('hud-map', MAPS.find((m) => m.id === game.map).name);
-    put('hud-mode', (game.ffa ? 'FFA · ' : '') + game.mode.name.toUpperCase());
+    this.put('hud-map', MAPS.find((m) => m.id === game.map).name);
+    this.put('hud-mode', (game.ffa ? 'FFA · ' : '') + game.mode.name.toUpperCase());
     const roleLabel = document.querySelector('.health-label span');
     if (roleLabel) roleLabel.textContent = game.ffa ? 'FFA / OPERATOR' : 'BLUE / OPERATOR';
     this.boostTime = 0;
@@ -118,13 +190,39 @@ export class HUD {
       sonarHud: $('sonar-hud'),
       board: $('scoreboard'),
     };
+    this.textCache = {};
+    const nodeIds = [
+      'fps',
+      'hud-map',
+      'hud-mode',
+      'blue-score',
+      'red-score',
+      'match-time',
+      'match-goal',
+      'buff',
+      'health',
+      'kills-label',
+      'deaths-label',
+      'ammo',
+      'reserve',
+      'reload-indicator',
+      'center-title',
+      'center-sub',
+      'ctrl-label',
+      'ctrl-state',
+      'eliminator',
+      'respawn-time',
+      'net-stat',
+    ];
+    this.nodes = Object.fromEntries(nodeIds.map((id) => [id, $(id)]));
     this.prev = {};
     this.lastHudX = 0;
     this.lastHudY = 0;
     this.nextPerf = 0;
     this.area = game.arena;
+    this.radarBase = this.buildRadarBase(game.arena);
     this.noticeTitle = this.noticeBody = '';
-    put('fps', '');
+    this.put('fps', '');
     const netStat = $('net-stat');
     if (netStat) {
       netStat.hidden = !game.online;
@@ -158,8 +256,8 @@ export class HUD {
     $('hud').classList.add('hidden');
   }
   weapon(id, mode) {
-    put('weapon-name', WEAPONS[id].name);
-    put('weapon-type', WEAPONS[id].type.toUpperCase());
+    this.put('weapon-name', WEAPONS[id].name);
+    this.put('weapon-type', WEAPONS[id].type.toUpperCase());
     document.querySelectorAll('.weapon-slot').forEach((el) => {
       el.classList.toggle('active', el.dataset.weapon === id);
       el.classList.toggle('locked', mode === 'circuit' && el.dataset.weapon !== id);
@@ -176,9 +274,9 @@ export class HUD {
   }
   kill(name, head, streak, earned) {
     this.killTime = 1.36;
-    put('kill-type', head ? 'Headshot' : 'Eliminated');
-    put('kill-target', name);
-    put('kill-streak', earned ? '+' + earned : streak > 1 ? streak + '×' : '');
+    this.put('kill-type', head ? 'Headshot' : 'Eliminated');
+    this.put('kill-target', name);
+    this.put('kill-streak', earned ? '+' + earned : streak > 1 ? streak + '×' : '');
     const badge = $('kill-notice');
     badge.classList.toggle('head', head);
     this.replay(badge);
@@ -249,16 +347,16 @@ export class HUD {
       if (!dead) this.hurtTime = 0;
     }
     if (!dead) return;
-    put('eliminator', p.death?.killer || 'Opponent');
+    this.put('eliminator', p.death?.killer || 'Opponent');
     $('respawn').hidden = finishing;
     $('final-death').hidden = !finishing;
     if (mpSurvival && !finishing) {
-      put('respawn-time', 'NEXT ROUND');
+      this.put('respawn-time', 'NEXT ROUND');
       $('respawn-progress').style.transform = 'scaleX(0)';
       return;
     }
     const remaining = Math.max(0, p.respawn);
-    put('respawn-time', (Math.ceil(10 * remaining) / 10).toFixed(1) + 's');
+    this.put('respawn-time', (Math.ceil(10 * remaining) / 10).toFixed(1) + 's');
     $('respawn-progress').style.transform =
       'scaleX(' + Math.min(1, remaining / (p.death?.duration || 3)) + ')';
   }
@@ -278,28 +376,15 @@ export class HUD {
   }
   radar(p, actors, game) {
     const c = this.ctx;
-    c.clearRect(0, 0, 180, 180);
+    if (!c) return;
+    if (!this.radarBase) this.radarBase = this.buildRadarBase(this.area);
+    if (this.radarBase) c.drawImage(this.radarBase, 0, 0);
+    else c.clearRect(0, 0, 180, 180);
     c.save();
     c.translate(90, 90);
     const scale = 85 / this.area.depth;
-    // Luminous aerospace radar navy floor + crisp cyan range rings & axis hairlines.
-    c.fillStyle = '#0e2244';
-    c.fillRect(-90, -90, 180, 180);
-    c.strokeStyle = 'rgba(66, 242, 255, 0.22)';
-    c.lineWidth = 1;
-    for (const r of [34, 68]) {
-      c.beginPath();
-      c.arc(0, 0, r, 0, Math.PI * 2);
-      c.stroke();
-    }
-    c.beginPath();
-    c.moveTo(-88, 0);
-    c.lineTo(88, 0);
-    c.moveTo(0, -88);
-    c.lineTo(0, 88);
-    c.stroke();
-    // Subtle rotating lidar sweep wedge (disabled under prefers-reduced-motion).
-    if (!this.reduced) {
+    // Subtle rotating lidar sweep wedge (desktop only; skipped on touch & reduced motion).
+    if (!this.reduced && !this.touch) {
       const sweep = (game.elapsed * 1.15) % (Math.PI * 2);
       c.save();
       c.rotate(sweep);
@@ -319,42 +404,6 @@ export class HUD {
       c.lineTo(96, 0);
       c.stroke();
       c.restore();
-    }
-    // Arena footprint border.
-    c.fillStyle = 'rgba(220, 240, 255, 0.08)';
-    c.fillRect(-this.area.bounds * scale, -85, this.area.bounds * 2 * scale, 170);
-    c.strokeStyle = 'rgba(66, 242, 255, 0.36)';
-    c.lineWidth = 1;
-    c.strokeRect(-this.area.bounds * scale, -85, this.area.bounds * 2 * scale, 170);
-    for (const { min, max, slope, deck } of this.area.colliders) {
-      if (min.y > 5) continue;
-      if (slope || deck) {
-        const x = min.x * scale,
-          z = min.z * scale,
-          w = (max.x - min.x) * scale,
-          d = (max.z - min.z) * scale;
-        c.fillStyle = slope ? 'rgba(31, 111, 138, 0.72)' : min.y > 0 ? 'rgba(54, 232, 255, 0.18)' : 'rgba(54, 232, 255, 0.36)';
-        c.fillRect(x, z, w, d);
-        c.strokeStyle = 'rgba(54, 232, 255, 0.78)';
-        c.lineWidth = 0.85;
-        c.strokeRect(x, z, w, d);
-        if (slope) {
-          c.save();
-          c.translate(x + w / 2, z + d / 2);
-          c.rotate((slope.axis === 'x' ? Math.PI / 2 : Math.PI) + (slope.grade > 0 ? 0 : Math.PI));
-          c.beginPath();
-          c.moveTo(-3.2, 1.6);
-          c.lineTo(0, -1.6);
-          c.lineTo(3.2, 1.6);
-          c.lineWidth = 1.6;
-          c.strokeStyle = '#d9ff2e';
-          c.stroke();
-          c.restore();
-        }
-        continue;
-      }
-      c.fillStyle = max.y < 1.5 ? 'rgba(115, 133, 159, 0.56)' : 'rgba(218, 230, 244, 0.78)';
-      c.fillRect(min.x * scale, min.z * scale, (max.x - min.x) * scale, (max.z - min.z) * scale);
     }
     this.area.stations.forEach(({ x, z, kind }, i) => {
       if (game.ready[i] > game.elapsed) return;
@@ -456,7 +505,7 @@ export class HUD {
     this.clock += dt;
     this.frames++;
     if (this.clock >= 0.5) {
-      put('fps', Math.round(this.frames / this.clock) + ' FPS');
+      this.put('fps', Math.round(this.frames / this.clock) + ' FPS');
       if (game.online) {
         const netStat = $('net-stat');
         if (netStat) {
@@ -477,7 +526,7 @@ export class HUD {
     }
     if (elapsed >= this.nextRadar) {
       this.radar(p, actors, game);
-      this.nextRadar = elapsed + 0.08;
+      this.nextRadar = elapsed + (this.touch ? 0.125 : 0.08);
     }
     const team = p.team,
       other = team === 'blue' ? 'red' : 'blue';
@@ -498,10 +547,10 @@ export class HUD {
     }
     if (run) {
       const remaining = Math.ceil(mode.seconds - elapsed);
-      put('blue-score', run.score);
-      put('red-score', (run.expires > elapsed ? run.chain : 1) + '×');
-      put('match-time', clock(remaining));
-      put(
+      this.put('blue-score', run.score);
+      this.put('red-score', (run.expires > elapsed ? run.chain : 1) + '×');
+      this.put('match-time', clock(remaining));
+      this.put(
         'match-goal',
         (run.surge ? 'DOUBLE POINTS' : 'SCORE') +
           '   /   ' +
@@ -519,10 +568,10 @@ export class HUD {
       const total = sorted.length;
       if (game.mpOverdrive) {
         const od = game.mpOverdrive;
-        put('blue-score', myScore);
-        put('red-score', rivalScore);
-        put('match-time', clock(Math.ceil(od.remaining)));
-        put(
+        this.put('blue-score', myScore);
+        this.put('red-score', rivalScore);
+        this.put('match-time', clock(Math.ceil(od.remaining)));
+        this.put(
           'match-goal',
           (od.surge ? '2× SURGE' : `FFA #${rank}/${total}`) +
             (od.chainLeft > 0 ? `   ·   ${od.chain}× CHAIN` : '   ·   HIGHEST SCORE'),
@@ -530,10 +579,10 @@ export class HUD {
         $('chain').firstChild.style.transform = 'scaleX(' + Math.max(0, od.chainLeft / WINDOW) + ')';
         $('hud').classList.toggle('surge', od.surge);
       } else {
-        put('blue-score', pad(myScore));
-        put('red-score', pad(rivalScore));
-        put('match-time', clock(elapsed));
-        put(
+        this.put('blue-score', pad(myScore));
+        this.put('red-score', pad(rivalScore));
+        this.put('match-time', clock(elapsed));
+        this.put(
           'match-goal',
           game.control
             ? `FFA #${rank}/${total}   ·   FIRST TO ${mode.goal}`
@@ -549,10 +598,10 @@ export class HUD {
     } else if (game.mpOverdrive) {
       const od = game.mpOverdrive;
       const remaining = Math.ceil(od.remaining);
-      put('blue-score', game.scores[team]);
-      put('red-score', game.scores[other]);
-      put('match-time', clock(remaining));
-      put(
+      this.put('blue-score', game.scores[team]);
+      this.put('red-score', game.scores[other]);
+      this.put('match-time', clock(remaining));
+      this.put(
         'match-goal',
         (od.surge ? 'DOUBLE POINTS' : 'OVERDRIVE') +
           '   ·   ' +
@@ -561,13 +610,13 @@ export class HUD {
       $('chain').firstChild.style.transform = 'scaleX(' + Math.max(0, od.chainLeft / WINDOW) + ')';
       $('hud').classList.toggle('surge', od.surge);
     } else if (game.control) {
-      put('blue-score', pad(Math.floor(game.control.blue)));
-      put('red-score', pad(Math.floor(game.control.red)));
-      put('match-time', clock(elapsed));
-      put('match-goal', 'CONTROL  ·  FIRST TO ' + mode.goal);
+      this.put('blue-score', pad(Math.floor(game.control.blue)));
+      this.put('red-score', pad(Math.floor(game.control.red)));
+      this.put('match-time', clock(elapsed));
+      this.put('match-goal', 'CONTROL  ·  FIRST TO ' + mode.goal);
     } else {
-      put('blue-score', pad(wave ? game.wave : game.online ? game.scores[team] : p.kills));
-      put(
+      this.put('blue-score', pad(wave ? game.wave : game.online ? game.scores[team] : p.kills));
+      this.put(
         'red-score',
         pad(
           wave
@@ -577,8 +626,8 @@ export class HUD {
               : p.deaths,
         ),
       );
-      put('match-time', clock(elapsed));
-      put(
+      this.put('match-time', clock(elapsed));
+      this.put(
         'match-goal',
         wave
           ? 'WAVE / ' + mode.goal + '    ·    BOTS LEFT'
@@ -596,7 +645,7 @@ export class HUD {
     }
     this.boostTime -= dt;
     if (this.boostTime <= 0) $('buff').style.color = COLORS.speed;
-    put(
+    this.put(
       'buff',
       this.boostTime > 0
         ? this.boostText
@@ -625,7 +674,7 @@ export class HUD {
       }
     };
 
-    put('health', Math.ceil(p.health));
+    this.put('health', Math.ceil(p.health));
     const hudEl = els.hud || $('hud');
     const hpBar = els.hpBar || $('health-bar');
     const hpW = Math.round(p.health * 10) / 10 + '%';
@@ -641,7 +690,7 @@ export class HUD {
     setCls('over', hudEl, 'overcharged', shHp > 0);
     setCls('lowA', hudEl, 'low-ammo', !!spec.mag && inv.ammo > 0 && inv.ammo <= Math.ceil(spec.mag * 0.25));
     setCls('empA', hudEl, 'empty-ammo', !!spec.mag && inv.ammo === 0);
-    if (!this.reduced) {
+    if (!this.reduced && !this.touch) {
       const targetX = Math.max(-3, Math.min(3, -(p.vel?.x || 0) * 0.28));
       const targetY = Math.max(-3, Math.min(3, (p.recoil || 0) * 3.2 - (p.vel?.y || 0) * 0.16));
       const k = 1 - Math.exp(-dt * 12);
@@ -671,12 +720,12 @@ export class HUD {
         shPill.textContent = '+' + shHp;
       }
     }
-    put('kills-label', p.kills + ' KILLS');
-    put('deaths-label', p.deaths + ' DEATHS');
-    put('ammo', spec.mag ? pad(inv.ammo) : '∞');
-    put('reserve', spec.mag ? inv.reserve : '');
+    this.put('kills-label', p.kills + ' KILLS');
+    this.put('deaths-label', p.deaths + ' DEATHS');
+    this.put('ammo', spec.mag ? pad(inv.ammo) : '∞');
+    this.put('reserve', spec.mag ? inv.reserve : '');
     $('ammo').nextElementSibling.hidden = !spec.mag;
-    put(
+    this.put(
       'reload-indicator',
       p.reload >= 0
         ? 'RELOADING'
@@ -741,9 +790,9 @@ export class HUD {
     if (ctrlHud && game.control) {
       ctrlHud.hidden = !p.health;
       ctrlHud.className = game.control.state || 'neutral';
-      put('ctrl-label', game.control.zone.label);
+      this.put('ctrl-label', game.control.zone.label);
       const label = `${(game.control.state || 'neutral').toUpperCase()} · ${Math.max(0, Math.ceil(game.control.timer))}S`;
-      put('ctrl-state', label);
+      this.put('ctrl-state', label);
       ctrlHud.children[1].firstElementChild.style.transform =
         'scaleX(' + Math.max(0, Math.min(1, game.control.progress)) + ')';
     }
@@ -806,23 +855,59 @@ export class HUD {
         if (_proj.z > 1 || Math.abs(_proj.x) > 0.92 || Math.abs(_proj.y) > 0.88) continue;
         const nearReticle = Math.hypot(_proj.x, _proj.y) < 0.28;
         if (!damaged && !nearReticle && !scanned) continue;
-        _eye.set(a.pos.x, a.pos.y + 1.5 - 0.35 * (a.duck || 0), a.pos.z);
-        if (!scanned && !visible(game.arena.colliders, cam.position, _eye)) continue;
+        if (!scanned) {
+          if (elapsed >= (a._hudVisAt || 0)) {
+            _eye.set(a.pos.x, a.pos.y + 1.5 - 0.35 * (a.duck || 0), a.pos.z);
+            a._hudVis = visible(game.arena.colliders, cam.position, _eye);
+            a._hudVisAt = elapsed + 0.1;
+          }
+          if (!a._hudVis) continue;
+        }
         const el = barPool.children[used++];
-        const sx = (_proj.x * 0.5 + 0.5) * w;
-        const sy = (-_proj.y * 0.5 + 0.5) * h;
+        const hc = (el._hud ??= {});
+        const sx = ((_proj.x * 0.5 + 0.5) * w).toFixed(1);
+        const sy = ((-_proj.y * 0.5 + 0.5) * h).toFixed(1);
         const arch = a.archetype || '';
-        el.className = 'eb ' + arch.toLowerCase() + (scanned ? ' tracked' : '');
+        const cls = 'eb ' + arch.toLowerCase() + (scanned ? ' tracked' : '');
+        if (hc.cls !== cls) {
+          hc.cls = cls;
+          el.className = cls;
+        }
         const tag = scanned ? 'TRACKED · ' + (arch || a.name || '') : arch || a.name || '';
-        if (el.firstElementChild.textContent !== tag) el.firstElementChild.textContent = tag;
+        if (hc.tag !== tag) {
+          hc.tag = tag;
+          el.firstElementChild.textContent = tag;
+        }
         const bar = el.lastElementChild;
-        const ghost = Math.max(a.health, a.ghostHealth ?? a.health) / maxHp;
-        bar.firstElementChild.style.transform = 'scaleX(' + Math.max(0, Math.min(1, ghost)) + ')';
-        bar.lastElementChild.style.transform = 'scaleX(' + Math.max(0, Math.min(1, a.health / maxHp)) + ')';
-        el.style.opacity = damaged ? '0.96' : '0.78';
-        el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        const ghost = Math.max(0, Math.min(1, Math.max(a.health, a.ghostHealth ?? a.health) / maxHp)).toFixed(3);
+        const cur = Math.max(0, Math.min(1, a.health / maxHp)).toFixed(3);
+        if (hc.ghost !== ghost) {
+          hc.ghost = ghost;
+          bar.firstElementChild.style.transform = `scaleX(${ghost})`;
+        }
+        if (hc.cur !== cur) {
+          hc.cur = cur;
+          bar.lastElementChild.style.transform = `scaleX(${cur})`;
+        }
+        const op = damaged ? '0.96' : '0.78';
+        if (hc.op !== op) {
+          hc.op = op;
+          el.style.opacity = op;
+        }
+        const tr = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -100%)`;
+        if (hc.tr !== tr) {
+          hc.tr = tr;
+          el.style.transform = tr;
+        }
       }
-      for (let i = used; i < barPool.children.length; i++) barPool.children[i].style.opacity = '0';
+      for (let i = used; i < barPool.children.length; i++) {
+        const el = barPool.children[i];
+        const hc = (el._hud ??= {});
+        if (hc.op !== '0') {
+          hc.op = '0';
+          el.style.opacity = '0';
+        }
+      }
     } else if (barPool) {
       for (const el of barPool.children) el.style.opacity = '0';
     }
@@ -862,8 +947,8 @@ export class HUD {
     setStyle('daO', dmgAng, 'opacity', daO.toFixed(2));
     if (daO > 0.005) setStyle('daT', dmgAng, 'transform', 'rotate(' + (this.angle + p.yaw).toFixed(3) + 'rad)');
     const main = game.nextWave ? 'SECTOR CLEAR' : this.noticeTime > 0 ? this.noticeTitle : '';
-    put('center-title', main);
-    put(
+    this.put('center-title', main);
+    this.put(
       'center-sub',
       game.nextWave
         ? 'Wave ' + (game.wave + 1) + ' in ' + Math.ceil(game.nextWave)

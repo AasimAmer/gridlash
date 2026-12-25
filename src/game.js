@@ -52,6 +52,10 @@ export class Game {
     this.keys = new Set();
     this.active = false;
     this.paused = false;
+    this._animState = {};
+    this._worldFx = {};
+    this._zoneVec = new V();
+    this._deathEye = new V();
     this.bindInput();
     this.bindNetwork();
     this.frame = this.frame.bind(this);
@@ -93,6 +97,7 @@ export class Game {
     this.lastSentAt = -1;
     this.map = map;
     this.settings = settings;
+    this.sound?.setMobile?.(!!this.touch?.enabled, settings.quality);
     this.configureInput();
     this.profile = profiles[this.run?.difficulty ?? settings.difficulty];
     this.loadout = loadout;
@@ -151,6 +156,7 @@ export class Game {
   }
   updateSettings(settings) {
     this.settings = settings;
+    this.sound?.setMobile?.(!!this.touch?.enabled, settings.quality);
     this.configureInput();
     this.profile = profiles[this.run?.difficulty ?? settings.difficulty];
     this.view.level(this.map, settings.quality);
@@ -1192,7 +1198,8 @@ export class Game {
       }
     } else {
       if (this.control?.zone) {
-        this.nav.update(new V(this.control.zone.x, this.control.zone.y, this.control.zone.z));
+        this._zoneVec.set(this.control.zone.x, this.control.zone.y, this.control.zone.z);
+        this.nav.update(this._zoneVec);
       } else {
         updateContact(this);
       }
@@ -1221,7 +1228,7 @@ export class Game {
         (1 - p.aim);
     if (!p.health && p.death) {
       const pose = deathPose(time - p.death.at, p.death.side, this.reduced);
-      const eye = p.eye.clone();
+      const eye = this._deathEye.copy(p.eye);
       eye.y += (p.pos.y + 0.32 - eye.y) * pose.drop;
       this.view.look(eye, p.yaw, p.pitch * (1 - pose.fall) + pose.pitch, this.settings.fov, pose.roll);
     } else {
@@ -1243,50 +1250,47 @@ export class Game {
       );
     }
     this.view.updateStations?.(time, this.ready);
-    this.view.render(
-      dt,
-      this.actors,
-      time,
-      {
-        time,
-        move: p.motion,
-        aim: p.aim,
-        shotAge: p.shotAge + after,
-        shotCount: p.shotCount,
-        attack: p.attack,
-        gait: p.gait,
-        ammo: WEAPONS[p.weapon].mag ? p.inventory[p.weapon].ammo / WEAPONS[p.weapon].mag : -1,
-        charge: p.charge || 0,
-        charging: !!p.charging,
-        overhold: p.overhold || 0,
-        heat: p.heat || 0,
-        shotCharge: p.shotCharge ?? 1,
-        inspect: p.inspect || 0,
-        throwAge: p.throwAge ?? Infinity,
-        health: p.health,
-        speedFx:
-          !this.reduced && p.health
-            ? clamp(
-                p.gait.sprint * 0.55 +
-                  p.gait.slide * 0.95 +
-                  (p.boost > 0 ? 0.45 : 0) +
-                  (p.dashFov || 0) * 1.1,
-                0,
-                1,
-              ) * (1 - p.aim)
-            : 0,
-        reload: p.reload,
-        draw: drawProgress(p.transition),
-        equipAge: p.equipAge,
-        equipFrom: p.equipFrom,
-        stow: p.transition ? Math.min(1, p.transition.age / p.transition.exit) : 1,
-        scope,
-        melee: p.melee,
-      },
-      scope === 1 || !p.health,
-      this.grenades,
-      { powerCore: this.powerCore, control: this.control, sonar: this.sonar, reduced: this.reduced },
-    );
+    const anim = this._animState;
+    anim.time = time;
+    anim.move = p.motion;
+    anim.aim = p.aim;
+    anim.shotAge = p.shotAge + after;
+    anim.shotCount = p.shotCount;
+    anim.attack = p.attack;
+    anim.gait = p.gait;
+    anim.ammo = WEAPONS[p.weapon].mag ? p.inventory[p.weapon].ammo / WEAPONS[p.weapon].mag : -1;
+    anim.charge = p.charge || 0;
+    anim.charging = !!p.charging;
+    anim.overhold = p.overhold || 0;
+    anim.heat = p.heat || 0;
+    anim.shotCharge = p.shotCharge ?? 1;
+    anim.inspect = p.inspect || 0;
+    anim.throwAge = p.throwAge ?? Infinity;
+    anim.health = p.health;
+    anim.speedFx =
+      !this.reduced && p.health
+        ? clamp(
+            p.gait.sprint * 0.55 +
+              p.gait.slide * 0.95 +
+              (p.boost > 0 ? 0.45 : 0) +
+              (p.dashFov || 0) * 1.1,
+            0,
+            1,
+          ) * (1 - p.aim)
+        : 0;
+    anim.reload = p.reload;
+    anim.draw = drawProgress(p.transition);
+    anim.equipAge = p.equipAge;
+    anim.equipFrom = p.equipFrom;
+    anim.stow = p.transition ? Math.min(1, p.transition.age / p.transition.exit) : 1;
+    anim.scope = scope;
+    anim.melee = p.melee;
+    const wfx = this._worldFx;
+    wfx.powerCore = this.powerCore;
+    wfx.control = this.control;
+    wfx.sonar = this.sonar;
+    wfx.reduced = this.reduced;
+    this.view.render(dt, this.actors, time, anim, scope === 1 || !p.health, this.grenades, wfx);
     this.hud.update(this, dt, scope);
   }
   frame(now) {
@@ -1297,7 +1301,7 @@ export class Game {
       if (this.hitstop > 0) {
         this.hitstop -= dt;
       } else {
-        const steps = Math.min(3, Math.max(1, Math.ceil(dt * 55)));
+        const steps = dt > 0.028 ? Math.min(3, Math.ceil(dt * 36)) : 1;
         for (let i = 0; i < steps && this.active; i++) this.tick(dt / steps);
       }
       if (this.active) this.render(dt);

@@ -143,9 +143,13 @@ export function scanMaterials(root, scan, rim = true, hitOrigin = null, hitTint 
     const original = mesh.material;
     if (!variants.has(original)) {
       const mat = original.clone();
-      mat.customProgramCacheKey = () => original.customProgramCacheKey() + keySuffix;
+      mat.customProgramCacheKey = function () {
+        const base = original.customProgramCacheKey.call(this);
+        return base + keySuffix;
+      };
+      const isLit = !original.isMeshBasicMaterial && !original.emissive?.getHex();
       const rimCode =
-        rim && !original.emissive?.getHex()
+        rim && isLit
           ? `
           float rimNdv = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
           float rimEdge = pow(1.0 - rimNdv, 3.6);
@@ -153,7 +157,7 @@ export function scanMaterials(root, scan, rim = true, hitOrigin = null, hitTint 
           outgoingLight += scan.xyz * rimEdge * rimBoost;`
           : '';
       const hitUniforms = hasHit ? 'uniform vec4 hitOrigin; uniform vec4 hitTint;\n' : '';
-      const hitCode = hasHit
+      const hitCode = hasHit && isLit
         ? `
           if (hitTint.w > 0.005) {
             float hitD = length(vScan - hitOrigin.xyz);

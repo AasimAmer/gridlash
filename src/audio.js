@@ -63,6 +63,8 @@ export class GameAudio {
     this.context = context;
     this.level = 0.5;
     this.footsteps = 1;
+    this.mobile = false;
+    this.quality = 'low';
     this.samples = new Map();
     this.variants = new Map();
     this.active = new Set();
@@ -74,6 +76,10 @@ export class GameAudio {
     this.inverse = new Quaternion();
     this.roomLevel = 1;
     this.colliders = [];
+  }
+  setMobile(isMobile, quality = 'low') {
+    this.mobile = !!isMobile;
+    this.quality = quality;
   }
   get volume() {
     return this.level;
@@ -164,7 +170,7 @@ export class GameAudio {
     const offset = unit.subVectors(v.position, this.eye).applyQuaternion(this.inverse);
     if (first || now >= v.check) {
       v.blocked = !visible(this.colliders, this.eye, v.position);
-      v.check = now + 0.085;
+      v.check = now + (this.mobile ? 0.16 : 0.085);
     }
     const mix = spatialMix(offset, v.range, v.blocked);
     set(v.gain.gain, v.level * mix.gain, now, first);
@@ -186,7 +192,8 @@ export class GameAudio {
     if (position && position.distanceToSquared(this.eye) >= range * range) return;
     if (!this.master) this.setup();
     // Enforce active voice cap so explosions/shotguns never starve main thread or AudioContext.
-    if (this.active.size >= MAX_VOICES) {
+    const maxVoices = this.mobile ? 10 : MAX_VOICES;
+    if (this.active.size >= maxVoices) {
       const lowPrio = key.startsWith('step/') || key.startsWith('impact/') || key.startsWith('casing/');
       if (lowPrio) return;
       for (const old of this.active) {
@@ -217,7 +224,8 @@ export class GameAudio {
       gain.connect(filter);
       output = filter;
       let p = null;
-      if (this.hrtfCount < MAX_HRTF) {
+      const maxHrtf = this.mobile ? 0 : MAX_HRTF;
+      if (this.hrtfCount < maxHrtf) {
         p = c.createPanner?.();
         if (p?.positionX) {
           p.panningModel = 'HRTF';
@@ -242,9 +250,10 @@ export class GameAudio {
       gain.connect(output);
     }
     output.connect(this.bus);
-    if (wet) {
+    const wetScale = this.mobile ? (this.quality === 'ultralow' ? 0 : this.quality === 'low' ? 0.5 : 1) : 1;
+    if (wet && wetScale > 0) {
       const send = c.createGain();
-      send.gain.value = wet * this.roomLevel;
+      send.gain.value = wet * wetScale * this.roomLevel;
       output.connect(send);
       send.connect(this.room);
       voice.send = send;

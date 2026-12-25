@@ -37,6 +37,12 @@
     inset 0 0 0 3px rgba(13, 27, 52, 0.35);
   color: var(--ink-ceramic);
 }
+[data-quality='low'] #touch-pad button,
+[data-quality='low'] #touch-pad .stick,
+[data-quality='ultralow'] #touch-pad button,
+[data-quality='ultralow'] #touch-pad .stick {
+  box-shadow: 0 2px 6px rgba(6, 18, 42, 0.35);
+}
 #touch-pad button {
   inset-inline-end: var(--edge);
   transition:

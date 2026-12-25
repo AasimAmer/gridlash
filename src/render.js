@@ -11,12 +11,17 @@ import { WEAPON_IDS, qualityPreset } from './config.js';
 import { animateCharacter } from './locomotion.js';
 import {
   attachActorLOD,
+  bakeWeaponVertexData,
   batchActor,
   batchWeapon,
   buildRemoteWeapon,
+  ensureIndexed,
   setActorLOD,
   setActorShaderLite,
   setArenaLighting,
+  skinActor,
+  weaponGlow,
+  weaponPaint,
 } from './batching.js';
 import { setWeaponMaterialQuality } from './equipment.js';
 import { setGloveMaterialQuality } from './gloves.js';
@@ -280,6 +285,8 @@ const ARENA_THEMES = {
 function batchMap(group) {
   group.updateMatrixWorld(true);
   const bins = new Map();
+  const flatPbrBins = new Map();
+  const flatGlowBins = new Map();
   group.traverse((o) => {
     if (
       o.userData.moving ||
@@ -288,9 +295,29 @@ function batchMap(group) {
       Array.isArray(o.material)
     )
       return;
-    if (o.material.transparent && o.material.depthWrite !== false) return;
+    const m = o.material;
+    if (m.transparent && m.depthWrite !== false) return;
+    if (
+      m.isMeshStandardMaterial &&
+      !m.isShaderMaterial &&
+      !m.transparent &&
+      !m.map &&
+      !m.normalMap &&
+      !m.roughnessMap
+    ) {
+      if (m.emissive?.getHex?.()) {
+        const gKey = `g:${o.renderOrder}`;
+        if (!flatGlowBins.has(gKey)) flatGlowBins.set(gKey, []);
+        flatGlowBins.get(gKey).push(o);
+        return;
+      }
+      const pKey = `p:${o.castShadow}:${o.receiveShadow}:${o.renderOrder}`;
+      if (!flatPbrBins.has(pKey)) flatPbrBins.set(pKey, []);
+      flatPbrBins.get(pKey).push(o);
+      return;
+    }
     const key =
-      o.material.uuid +
+      m.uuid +
       ':' +
       o.castShadow +
       ':' +
@@ -298,14 +325,14 @@ function batchMap(group) {
       ':' +
       o.renderOrder +
       ':' +
-      !!o.material.transparent;
+      !!m.transparent;
     if (!bins.has(key)) bins.set(key, []);
     bins.get(key).push(o);
   });
   for (const objects of bins.values()) {
     if (objects.length < 2) continue;
     const first = objects[0];
-    const pieces = objects.map((o) => o.geometry.clone().applyMatrix4(o.matrixWorld));
+    const pieces = objects.map((o) => ensureIndexed(o.geometry.clone()).applyMatrix4(o.matrixWorld));
     const mesh = new T.Mesh(mergeGeometries(pieces), first.material);
     mesh.castShadow = first.castShadow;
     mesh.receiveShadow = first.receiveShadow;
@@ -317,6 +344,35 @@ function batchMap(group) {
     });
     pieces.forEach((g) => g.dispose());
   }
+  const mergeBaked = (mapBins, targetMat, isGlow) => {
+    for (const objects of mapBins.values()) {
+      if (objects.length < 2) continue;
+      const first = objects[0];
+      const pieces = objects.map((o) => {
+        const g = ensureIndexed(o.geometry.clone());
+        g.applyMatrix4(o.matrixWorld);
+        for (const attr of Object.keys(g.attributes)) {
+          if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') g.deleteAttribute(attr);
+        }
+        bakeWeaponVertexData(g, o.material, isGlow);
+        return g;
+      });
+      const mesh = new T.Mesh(mergeGeometries(pieces, false), targetMat);
+      mesh.castShadow = isGlow ? false : first.castShadow;
+      mesh.receiveShadow = isGlow ? false : first.receiveShadow;
+      mesh.renderOrder = first.renderOrder;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      group.add(mesh);
+      objects.forEach((o) => {
+        o.removeFromParent();
+        o.geometry.dispose();
+      });
+      pieces.forEach((g) => g.dispose());
+    }
+  };
+  mergeBaked(flatPbrBins, weaponPaint, false);
+  mergeBaked(flatGlowBins, weaponGlow, true);
 }
 
 // Bake a rich cinematic sci-fi sky dome with directional sun Mie halo, sculpted clouds,
@@ -807,18 +863,24 @@ export class ArenaView {
 
     this.quality = nextPreset.id;
     this.preset = nextPreset;
+    this.shadowFrame = 0;
+    this.lastShadowTx = NaN;
+    this.lastShadowTz = NaN;
     this.drs = 1;
     this.frameAvgMs = 16.6;
     this.drsCooldown = 2.5;
     this.postfx?.setRenderScale(1);
     if (qualityChanged) {
       this.effects.tier = nextPreset.vfxTier;
+      this.gl.toneMappingExposure = nextPreset.postfx === 'off' ? 1.12 : 1.06;
       this.gl.shadowMap.enabled = nextPreset.shadowSize > 0;
+      this.gl.shadowMap.autoUpdate = !(nextPreset.shadowUpdateRate > 1);
       if (nextPreset.shadowSize > 0 && this.sun.shadow.mapSize.x !== nextPreset.shadowSize) {
         this.sun.shadow.mapSize.set(nextPreset.shadowSize, nextPreset.shadowSize);
         this.sun.shadow.map?.dispose();
         this.sun.shadow.map = null;
       }
+      if (nextPreset.shadowSize > 0) this.gl.shadowMap.needsUpdate = true;
       this.sun.shadow.radius = nextPreset.shadowRadius;
       const f = nextPreset.shadowFrustum;
       Object.assign(this.sun.shadow.camera, { left: -f, right: f, top: f, bottom: -f });
@@ -868,6 +930,11 @@ export class ArenaView {
     }
 
     if (nextPreset.envMap !== 'none' && !this.arenaEnvs.has(id)) {
+      if (this.arenaEnvs.size >= 2) {
+        const oldestKey = this.arenaEnvs.keys().next().value;
+        this.arenaEnvs.get(oldestKey)?.dispose();
+        this.arenaEnvs.delete(oldestKey);
+      }
       this.arenaEnvs.set(id, buildArenaEnv(this.pm, id));
     }
 
@@ -910,10 +977,16 @@ export class ArenaView {
         [this.zoneMesh, this.zoneMesh.visible],
         [this.effects.mesh, this.effects.mesh.visible],
       ];
+      if (this.held?.userData.flash) prev.push([this.held.userData.flash, this.held.userData.flash.visible]);
       for (const [obj] of prev) obj.visible = true;
       this.gl.compile(this.world, this.camera);
       this.gl.compile(this.overlay, this.handCam);
       for (const [obj, vis] of prev) obj.visible = vis;
+      if (this.postfx?.enabled) {
+        const prevTargets = this.gl.getRenderTarget();
+        this.postfx.ensureTargets();
+        this.gl.setRenderTarget(prevTargets);
+      }
     } catch {}
   }
   clear() {
@@ -956,18 +1029,19 @@ export class ArenaView {
     if (model?.userData.team !== team) {
       model?.removeFromParent();
       model = batchActor(createCharacter(team));
+      attachActorLOD(model, team, createCharacter);
+      skinActor(model);
       model.userData.scan = {
         value: team === 'blue' ? new T.Vector4(0.03, 0.7, 1, 100) : new T.Vector4(1, 0.025, 0.09, 100),
       };
       model.userData.hitOrigin = { value: new T.Vector4(0, 0, 0, 1) };
       model.userData.hitTint = { value: new T.Vector4(0, 0, 0, 0) };
       scanMaterials(model, model.userData.scan, true, model.userData.hitOrigin, model.userData.hitTint);
+      setActorShaderLite(model, this.preset?.botLiteShader ?? false);
       model.userData.shadows = [];
       model.traverse((m) => {
         if (m.castShadow) model.userData.shadows.push(m);
       });
-      attachActorLOD(model, team, createCharacter);
-      setActorShaderLite(model, this.preset?.botLiteShader ?? false);
       this.world.add(model);
       this.units[index] = model;
     }
@@ -1060,39 +1134,48 @@ export class ArenaView {
   }
   render(dt, actors, time, animation, hideHands, grenades = null, worldFx = null) {
     const preset = this.preset || qualityPreset(this.quality);
-    // Zero-stutter Adaptive DRS across ALL presets (drives postfx renderScale with zero FBO reallocation!).
+    // Zero-allocation DRS when PostFX is active; NEVER call gl.setSize()/resize() mid-match on low/ultralow!
     if (dt > 0.002 && dt < 0.095) {
       this.frameAvgMs += (dt * 1000 - this.frameAvgMs) * 0.08;
-      this.drsCooldown = Math.max(0, this.drsCooldown - dt);
-      if (this.drsCooldown <= 0) {
-        const nextDrs =
-          this.frameAvgMs > 22.5
-            ? Math.max(preset.drsMin, this.drs - 0.08)
-            : this.frameAvgMs < 17.8 && this.drs < 1
-              ? Math.min(1, this.drs + 0.08)
-              : this.drs;
-        if (Math.abs(nextDrs - this.drs) > 0.02) {
-          this.drs = nextDrs;
-          if (this.postfx?.enabled) {
+      if (this.postfx?.enabled) {
+        this.drsCooldown = Math.max(0, this.drsCooldown - dt);
+        if (this.drsCooldown <= 0) {
+          const nextDrs =
+            this.frameAvgMs > 23.5
+              ? Math.max(preset.drsMin, this.drs - 0.08)
+              : this.frameAvgMs < 17.5 && this.drs < 1
+                ? Math.min(1, this.drs + 0.08)
+                : this.drs;
+          if (Math.abs(nextDrs - this.drs) > 0.02) {
+            this.drs = nextDrs;
             this.postfx.setRenderScale(this.drs);
-            this.drsCooldown = 0.8;
-          } else {
-            this.resize();
-            this.drsCooldown = 2.4;
+            this.drsCooldown = 1.2;
           }
         }
       }
     }
-    // Tightened texel-snapped sun shadow frustum follows the player smoothly (2x sharper shadows with zero shimmer!).
+    // Tightened texel-snapped sun shadow frustum follows the player smoothly (with staggered updates on Balanced!).
     if (preset.shadowSize > 0) {
       const theme = ARENA_THEMES[this.mapId] || ARENA_THEMES.grid;
       const texel = (preset.shadowFrustum * 2) / preset.shadowSize;
       const tx = Math.round(this.camera.position.x / texel) * texel;
       const tz = Math.round(this.camera.position.z / texel) * texel;
-      this.sun.target.position.set(tx, 0, tz);
-      _w6.set(...theme.sunPos).normalize().multiplyScalar(52);
-      this.sun.position.set(tx + _w6.x, _w6.y, tz + _w6.z);
-      this.sun.target.updateMatrixWorld();
+      const moved = tx !== this.lastShadowTx || tz !== this.lastShadowTz;
+      if (moved) {
+        this.lastShadowTx = tx;
+        this.lastShadowTz = tz;
+        this.sun.target.position.set(tx, 0, tz);
+        _w6.set(...theme.sunPos).normalize().multiplyScalar(52);
+        this.sun.position.set(tx + _w6.x, _w6.y, tz + _w6.z);
+        this.sun.target.updateMatrixWorld();
+      }
+      if (!this.gl.shadowMap.autoUpdate) {
+        this.shadowFrame = (this.shadowFrame || 0) + 1;
+        if (moved || this.shadowFrame >= (preset.shadowUpdateRate || 2)) {
+          this.shadowFrame = 0;
+          this.gl.shadowMap.needsUpdate = true;
+        }
+      }
     }
     this.sound?.listen?.(this.camera, this.map, this.mapId);
     for (const u of this.units) if (u) u.visible = false;

@@ -1271,19 +1271,38 @@
   }
 }
 
-/* Performance preset: disable live backdrop-filter blur over the WebGL combat canvas */
+/* Performance & Ultra Low presets: disable live backdrop-filter blur and drop-shadow compositing */
 [data-quality='low'] #hud,
 [data-quality='low'] #hud *,
 [data-quality='low'] #hud *::before,
-[data-quality='low'] #hud *::after {
+[data-quality='low'] #hud *::after,
+[data-quality='ultralow'] #hud,
+[data-quality='ultralow'] #hud *,
+[data-quality='ultralow'] #hud *::before,
+[data-quality='ultralow'] #hud *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+[data-quality='low'] #hit-marker,
+[data-quality='low'] #damage-angle,
+[data-quality='ultralow'] #hit-marker,
+[data-quality='ultralow'] #damage-angle {
+  filter: none !important;
 }
 [data-quality='low'] .minimap-wrap,
 [data-quality='low'] .score-line,
 [data-quality='low'] .vitals,
 [data-quality='low'] .ammo-panel {
   background-color: rgba(14, 32, 64, 0.9);
+}
+.vitals,
+.ammo-panel,
+.match-score,
+.minimap-wrap,
+#killfeed,
+#enemy-bars,
+#dmg-popups {
+  contain: layout style;
 }
 
 .hud-telemetry {

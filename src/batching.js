@@ -1,15 +1,21 @@
 import {
+  BoxGeometry,
   BufferAttribute,
   Color,
+  CylinderGeometry,
   DataTexture,
+  Euler,
   Group,
   LinearFilter,
   LinearMipmapLinearFilter,
+  Matrix4,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
   RepeatWrapping,
   RGBAFormat,
+  Skeleton,
+  SkinnedMesh,
   UnsignedByteType,
   Vector3,
 } from 'three';
@@ -335,9 +341,12 @@ vec2 triplanarUv(vec3 p, vec3 n) {
       float skyHemi = 0.5 + 0.5 * wNorm.y;
       #ifdef MOBILE_LITE
       vec3 giBounce = mix(uGroundHigh * 0.72, uSkyHorizon * 0.58, skyHemi);
-      outgoingLight += diffuseColor.rgb * giBounce * vFinish.z * 0.74;
-      float rimFresnel = pow(1.0 - ndv, 3.0);
-      outgoingLight += (uSkyHorizon * 0.34 + uFillCol * 0.24) * rimFresnel * (1.0 - isFabric * 0.55) * vFinish.z;
+      outgoingLight += diffuseColor.rgb * giBounce * vFinish.z * mix(0.76, 0.52, isFabric);
+      vec3 reflLite = normalize(inverseTransformDirection(reflect(-viewDir, normal), viewMatrix));
+      float sunSpecLite = pow(max(dot(reflLite, uSunDir), 0.0), mix(42.0, 110.0, isGlass));
+      float rimFresnel = pow(1.0 - ndv, 3.2);
+      float specMask = (1.0 - isFabric * 0.85) * vFinish.z;
+      outgoingLight += (uSunCol * sunSpecLite * mix(0.75, 1.35, isGlass) + (uSkyHorizon * 0.42 + uFillCol * 0.34) * rimFresnel) * specMask;
       #else
       vec3 refl = normalize(inverseTransformDirection(reflect(-viewDir, normal), viewMatrix));
 
@@ -381,8 +390,8 @@ vec2 triplanarUv(vec3 p, vec3 n) {
       );
 };
 
-// Lightweight vertex-colored PBR material for merged weapon & glove hardware (cuts ~60+ draw calls!).
-const weaponPaint = new MeshStandardMaterial({ vertexColors: true, roughness: 0.36, metalness: 0.65 });
+// Lightweight vertex-colored PBR material for merged weapon, map & glove hardware (cuts ~60+ draw calls!).
+export const weaponPaint = new MeshStandardMaterial({ vertexColors: true, roughness: 0.36, metalness: 0.65 });
 weaponPaint.customProgramCacheKey = () => 'weapon-vcolor-rm';
 weaponPaint.onBeforeCompile = (shader) => {
   shader.vertexShader =
@@ -394,9 +403,10 @@ weaponPaint.onBeforeCompile = (shader) => {
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(vRM.x, 0.06, 0.96);')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = clamp(vRM.y, 0.0, 1.0);');
 };
-const weaponGlow = new MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+export const weaponGlow = new MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+const actorGlow = new MeshBasicMaterial({ vertexColors: true, toneMapped: false });
 
-function bakeWeaponVertexData(g, mat, emissiveMode = false) {
+export function bakeWeaponVertexData(g, mat, emissiveMode = false) {
   const count = g.attributes.position.count;
   const color = new Float32Array(count * 3);
   if (emissiveMode) {
@@ -504,7 +514,7 @@ function bakeArmorVertexData(g, mat, boneCenter, boneRadius) {
 }
 
 // Keep geometries indexed during merging (~60% fewer vertices shaded per frame!).
-function ensureIndexed(g) {
+export function ensureIndexed(g) {
   if (g.index) return g;
   const count = g.attributes.position.count;
   const idx = new (count > 65535 ? Uint32Array : Uint16Array)(count);
@@ -528,10 +538,10 @@ function mergeParts(pivot, key, combineColors, shadow, weaponMerge = false, core
       !m.isMeshPhysicalMaterial &&
       !m.isShaderMaterial &&
       !m.userData?.skinMutable &&
-      !m.map &&
-      !m.emissive?.getHex()
+      !m.userData?.dynamicMat &&
+      !m.map
     ) {
-      material = weaponPaint;
+      material = m.emissive?.getHex?.() ? weaponGlow : weaponPaint;
     }
     if (!groups.has(material)) groups.set(material, []);
     groups.get(material).push(part);
@@ -572,6 +582,7 @@ function mergeParts(pivot, key, combineColors, shadow, weaponMerge = false, core
       const geos = prepared.map(({ g, mat }) => {
         if (material === paint) bakeArmorVertexData(g, mat, center, maxR);
         else if (material === weaponPaint) bakeWeaponVertexData(g, mat, false);
+        else if (material === weaponGlow) bakeWeaponVertexData(g, mat, true);
         return g;
       });
       const merged = mergeGeometries(geos, false);
@@ -673,56 +684,210 @@ export function setActorShaderLite(model, lite) {
   });
 }
 
-// Build an ultra-lean cached 3rd-person weapon (2-3 draw calls total!) from a first-person weapon template.
+// Collapse all 15 batched character bones into just 2 GPU-skinned draw calls
+// (armorSkin + glowSkin), cutting per-bot draw calls & shadow passes by ~84%!
+const actorSkinnedCache = new Map();
+function buildSkinnedBundle(bones, useLod1, wantGlow) {
+  const geos = [];
+  for (let b = 0; b < bones.length; b++) {
+    const pivot = bones[b];
+    for (const child of pivot.children) {
+      if (!child.isMesh) continue;
+      const isArmor = child.material === paint || child.material?.customProgramCacheKey?.().startsWith('armor-');
+      const isGlow = !isArmor && !!child.material?.emissive?.getHex?.();
+      if (wantGlow ? !isGlow : !isArmor) continue;
+      const src = wantGlow
+        ? child.geometry
+        : useLod1 && child.userData.geoLod1
+          ? child.userData.geoLod1
+          : child.userData.geoLod0 || child.geometry;
+      const g = ensureIndexed(src.clone());
+      g.applyMatrix4(child.matrix);
+      g.applyMatrix4(pivot.matrixWorld);
+      const count = g.attributes.position.count;
+      const keep = wantGlow
+        ? new Set(['position', 'normal', 'uv'])
+        : new Set(['position', 'normal', 'uv', 'color', 'finish']);
+      for (const attr of Object.keys(g.attributes)) {
+        if (!keep.has(attr)) g.deleteAttribute(attr);
+      }
+      if (wantGlow) bakeWeaponVertexData(g, child.material, true);
+      const sIdx = new Uint16Array(count * 4);
+      const sWgt = new Float32Array(count * 4);
+      for (let i = 0; i < count; i++) {
+        sIdx[i * 4] = b;
+        sWgt[i * 4] = 1;
+      }
+      g.setAttribute('skinIndex', new BufferAttribute(sIdx, 4));
+      g.setAttribute('skinWeight', new BufferAttribute(sWgt, 4));
+      geos.push(g);
+    }
+  }
+  if (!geos.length) return null;
+  const merged = mergeGeometries(geos, false);
+  merged.computeBoundingSphere();
+  geos.forEach((g) => g.dispose());
+  return merged;
+}
+
+export function skinActor(model) {
+  if (model.userData.skinned) return model;
+  const { team, body, upper, helmet, legs, calves, feet, arms, forearms, hands } = model.userData;
+  const bones = [body, upper, helmet, ...legs, ...calves, ...feet, ...arms, ...forearms, ...hands];
+  model.updateMatrixWorld(true);
+  const boneInverses = bones.map((b) => b.matrixWorld.clone().invert());
+
+  if (!actorSkinnedCache.has(team)) {
+    const armorLod0 = buildSkinnedBundle(bones, false, false);
+    const armorLod1 = buildSkinnedBundle(bones, true, false);
+    const glowGeo = buildSkinnedBundle(bones, false, true);
+    actorSkinnedCache.set(team, { armorLod0, armorLod1, glowGeo });
+  }
+  const cached = actorSkinnedCache.get(team);
+
+  // Remove original per-bone static meshes while keeping pivots & gun intact for IK animation.
+  for (const pivot of bones) {
+    const drop = [];
+    for (const child of pivot.children) {
+      if (!child.isMesh) continue;
+      const isArmor = child.material === paint || child.material?.customProgramCacheKey?.().startsWith('armor-');
+      const isGlow = !isArmor && !!child.material?.emissive?.getHex?.();
+      if (isArmor || isGlow) drop.push(child);
+    }
+    if (drop.length) pivot.remove(...drop);
+  }
+
+  const skeleton = new Skeleton(bones, boneInverses);
+  const bindIdentity = new Matrix4();
+  const armorSkin = new SkinnedMesh(cached.armorLod0, paint);
+  armorSkin.bind(skeleton, bindIdentity);
+  armorSkin.frustumCulled = false;
+  armorSkin.castShadow = true;
+  armorSkin.receiveShadow = true;
+  armorSkin.userData.coreShadow = true;
+  armorSkin.userData.geoLod0 = cached.armorLod0;
+  armorSkin.userData.geoLod1 = cached.armorLod1;
+  model.add(armorSkin);
+
+  const lodMeshes = [armorSkin];
+  if (cached.glowGeo) {
+    const glowSkin = new SkinnedMesh(cached.glowGeo, actorGlow);
+    glowSkin.bind(skeleton, bindIdentity);
+    glowSkin.frustumCulled = false;
+    glowSkin.castShadow = false;
+    glowSkin.receiveShadow = false;
+    model.add(glowSkin);
+    model.userData.glowSkin = glowSkin;
+  }
+  model.userData.armorSkin = armorSkin;
+  model.userData.lodMeshes = lodMeshes;
+  model.userData.usingLod1 = false;
+  model.userData.skinned = true;
+  return model;
+}
+
+// Purpose-built stylized low-poly 3rd-person weapon builder (~160–340 tris, 2 draw calls)
+// replacing 6,800-tri first-person clones on remote players/bots (-96% weapon triangles!).
+const REMOTE_GLOW_HEX = {
+  pistol: 0x35ecff,
+  rifle: 0x48ffe4,
+  sniper: 0xba9cff,
+  marksman: 0xffb840,
+  shotgun: 0xff8a24,
+  railgun: 0x3ef8c6,
+  knife: 0x26e8ff,
+};
+const _rmGunmetal = new MeshStandardMaterial({ color: 0x232d3d, roughness: 0.34, metalness: 0.78 });
+const _rmCeramic = new MeshStandardMaterial({ color: 0xe6eef6, roughness: 0.26, metalness: 0.16 });
+const _rmSteel = new MeshStandardMaterial({ color: 0x62738a, roughness: 0.24, metalness: 0.88 });
+const _rmDark = new MeshStandardMaterial({ color: 0x151b26, roughness: 0.56, metalness: 0.3 });
+
+function addBoxGeo(target, w, h, d, x, y, z, mat, rx = 0, ry = 0, rz = 0, glow = false) {
+  const g = ensureIndexed(new BoxGeometry(w, h, d));
+  if (rx || ry || rz) {
+    const m = new Matrix4().makeRotationFromEuler(new Euler(rx, ry, rz));
+    g.applyMatrix4(m);
+  }
+  g.translate(x, y, z);
+  for (const attr of Object.keys(g.attributes)) {
+    if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') g.deleteAttribute(attr);
+  }
+  bakeWeaponVertexData(g, mat, glow);
+  target.push(g);
+}
+
+function addCylGeo(target, rt, rb, len, segs, x, y, z, mat, glow = false) {
+  const g = ensureIndexed(new CylinderGeometry(rt, rb, len, segs));
+  g.rotateX(Math.PI / 2);
+  g.translate(x, y, z);
+  for (const attr of Object.keys(g.attributes)) {
+    if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') g.deleteAttribute(attr);
+  }
+  bakeWeaponVertexData(g, mat, glow);
+  target.push(g);
+}
+
 export function buildRemoteWeapon(template, id) {
-  const { assembly, magazine, slide, flash, leftHand, rightHand, extraParts } = template.userData;
+  const { magazine, leftHand, rightHand } = template.userData;
   const item = new Group();
-  const skipSet = new Set([flash, magazine].filter(Boolean));
-  const dynamicRoots = new Set(
-    [slide, ...(extraParts ? Object.values(extraParts) : [])].filter(Boolean),
-  );
   const opaqueGeos = [];
   const glowGeos = [];
+  const accent = new MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: REMOTE_GLOW_HEX[id] || 0x35ecff,
+    emissiveIntensity: 2.1,
+    roughness: 0.2,
+  });
 
-  assembly.updateMatrixWorld(true);
-  const invRoot = assembly.matrixWorld.clone().invert();
-  const collect = (node, skipChildren = false) => {
-    if (skipSet.has(node)) return;
-    if (node.isMesh && !node.material.transparent && !node.material.isShaderMaterial) {
-      const m = node.material;
-      const g = ensureIndexed(node.geometry.clone());
-      g.applyMatrix4(node.matrixWorld).applyMatrix4(invRoot);
-      for (const attr of Object.keys(g.attributes)) {
-        if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') g.deleteAttribute(attr);
-      }
-      if (m.emissive?.getHex?.()) {
-        bakeWeaponVertexData(g, m, true);
-        glowGeos.push(g);
-      } else {
-        bakeWeaponVertexData(g, m, false);
-        opaqueGeos.push(g);
-      }
-    }
-    if (!skipChildren) {
-      for (const child of node.children) {
-        if (dynamicRoots.has(child)) {
-          // Reset dynamic sub-group (slide/pump/rails) to rest position locally before baking.
-          const oldPos = child.position.clone();
-          const oldRot = child.rotation.clone();
-          if (child.userData.basePosition) child.position.copy(child.userData.basePosition);
-          child.rotation.set(0, 0, 0);
-          child.updateMatrixWorld(true);
-          collect(child, false);
-          child.position.copy(oldPos);
-          child.rotation.copy(oldRot);
-          child.updateMatrixWorld(true);
-        } else {
-          collect(child, false);
-        }
-      }
-    }
-  };
-  collect(assembly);
+  if (id === 'knife') {
+    addBoxGeo(opaqueGeos, 0.03, 0.14, 0.04, 0, -0.02, 0, _rmDark);
+    addBoxGeo(opaqueGeos, 0.085, 0.02, 0.048, 0, 0.055, 0, _rmGunmetal);
+    addBoxGeo(opaqueGeos, 0.012, 0.28, 0.056, 0, 0.2, 0, _rmSteel);
+    addBoxGeo(glowGeos, 0.008, 0.24, 0.01, 0, 0.2, 0.029, accent, 0, 0, 0, true);
+  } else if (id === 'pistol') {
+    addBoxGeo(opaqueGeos, 0.038, 0.055, 0.26, 0, 0.02, -0.02, _rmGunmetal);
+    addBoxGeo(opaqueGeos, 0.042, 0.034, 0.22, 0, 0.042, -0.01, _rmCeramic);
+    addBoxGeo(opaqueGeos, 0.034, 0.13, 0.054, 0, -0.055, 0.065, _rmDark, 0.22);
+    addBoxGeo(opaqueGeos, 0.028, 0.02, 0.08, 0, 0.015, -0.17, _rmSteel);
+    addBoxGeo(glowGeos, 0.046, 0.009, 0.1, 0, 0.034, -0.06, accent, 0, 0, 0, true);
+  } else if (id === 'shotgun') {
+    addBoxGeo(opaqueGeos, 0.06, 0.085, 0.42, 0, 0.01, -0.02, _rmGunmetal);
+    addBoxGeo(opaqueGeos, 0.068, 0.052, 0.34, 0, 0.045, -0.03, _rmCeramic);
+    addBoxGeo(opaqueGeos, 0.052, 0.095, 0.2, 0, 0.015, 0.25, _rmDark);
+    addBoxGeo(opaqueGeos, 0.066, 0.052, 0.2, 0, -0.04, -0.26, _rmDark);
+    addCylGeo(opaqueGeos, 0.024, 0.026, 0.32, 8, 0, 0.04, -0.36, _rmSteel);
+    addCylGeo(opaqueGeos, 0.02, 0.02, 0.26, 8, 0, -0.005, -0.32, _rmGunmetal);
+    addBoxGeo(opaqueGeos, 0.044, 0.14, 0.058, 0, -0.09, 0.12, _rmDark, 0.22);
+    addBoxGeo(glowGeos, 0.072, 0.012, 0.18, 0, 0.03, -0.18, accent, 0, 0, 0, true);
+  } else if (id === 'railgun') {
+    addBoxGeo(opaqueGeos, 0.062, 0.092, 0.44, 0, 0.01, 0.02, _rmGunmetal);
+    addBoxGeo(opaqueGeos, 0.07, 0.054, 0.3, 0, 0.048, -0.02, _rmCeramic);
+    addBoxGeo(opaqueGeos, 0.046, 0.1, 0.24, 0, 0.01, 0.31, _rmDark);
+    addBoxGeo(opaqueGeos, 0.02, 0.028, 0.56, -0.026, 0.032, -0.42, _rmSteel);
+    addBoxGeo(opaqueGeos, 0.02, 0.028, 0.56, 0.026, 0.032, -0.42, _rmSteel);
+    addBoxGeo(opaqueGeos, 0.042, 0.048, 0.14, 0, 0.095, -0.02, _rmGunmetal);
+    addBoxGeo(opaqueGeos, 0.044, 0.14, 0.056, 0, -0.09, 0.13, _rmDark, 0.22);
+    addBoxGeo(glowGeos, 0.014, 0.018, 0.54, 0, 0.032, -0.41, accent, 0, 0, 0, true);
+    addBoxGeo(glowGeos, 0.074, 0.014, 0.16, 0, 0.036, -0.1, accent, 0, 0, 0, true);
+  } else if (id === 'sniper') {
+    addBoxGeo(opaqueGeos, 0.052, 0.08, 0.48, 0, 0.005, 0.04, _rmGunmetal);
+    addBoxGeo(opaqueGeos, 0.058, 0.048, 0.34, 0, 0.038, -0.01, _rmCeramic);
+    addBoxGeo(opaqueGeos, 0.044, 0.09, 0.24, 0, 0.01, 0.35, _rmDark);
+    addCylGeo(opaqueGeos, 0.016, 0.019, 0.58, 8, 0, 0.025, -0.47, _rmSteel);
+    addCylGeo(opaqueGeos, 0.028, 0.024, 0.28, 8, 0, 0.095, -0.04, _rmGunmetal);
+    addBoxGeo(opaqueGeos, 0.042, 0.135, 0.054, 0, -0.085, 0.15, _rmDark, 0.22);
+    addBoxGeo(glowGeos, 0.062, 0.01, 0.22, 0, 0.03, -0.14, accent, 0, 0, 0, true);
+  } else {
+    // rifle & marksman
+    const long = id === 'marksman';
+    addBoxGeo(opaqueGeos, 0.054, 0.08, long ? 0.48 : 0.42, 0, 0.008, 0.0, _rmGunmetal);
+    addBoxGeo(opaqueGeos, 0.062, 0.048, long ? 0.36 : 0.3, 0, 0.042, -0.02, _rmCeramic);
+    addBoxGeo(opaqueGeos, 0.044, 0.09, 0.22, 0, 0.01, 0.28, _rmDark);
+    addCylGeo(opaqueGeos, 0.015, 0.017, long ? 0.42 : 0.28, 8, 0, 0.022, long ? -0.44 : -0.34, _rmSteel);
+    addBoxGeo(opaqueGeos, 0.038, long ? 0.048 : 0.042, long ? 0.16 : 0.1, 0, 0.088, -0.03, _rmGunmetal);
+    addBoxGeo(opaqueGeos, 0.042, 0.135, 0.054, 0, -0.085, 0.13, _rmDark, 0.22);
+    addBoxGeo(glowGeos, 0.066, 0.01, 0.18, 0, 0.032, -0.12, accent, 0, 0, 0, true);
+  }
 
   if (opaqueGeos.length) {
     const merged = mergeGeometries(opaqueGeos, false);
@@ -748,46 +913,18 @@ export function buildRemoteWeapon(template, id) {
   if (magazine) {
     origin = magazine.userData.basePosition.clone();
     cellTemplate = new Group();
-    const magOpaque = [];
-    const magGlow = [];
-    const oldPos = magazine.position.clone();
-    const oldRot = magazine.rotation.clone();
-    magazine.position.set(0, 0, 0);
-    magazine.rotation.set(0, 0, 0);
-    magazine.updateMatrixWorld(true);
-    const invMag = magazine.matrixWorld.clone().invert();
-    magazine.traverse((o) => {
-      if (!o.isMesh || o.material.transparent || o.material.isShaderMaterial) return;
-      const g = ensureIndexed(o.geometry.clone());
-      g.applyMatrix4(o.matrixWorld).applyMatrix4(invMag);
-      for (const attr of Object.keys(g.attributes)) {
-        if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') g.deleteAttribute(attr);
-      }
-      if (o.material.emissive?.getHex?.()) {
-        bakeWeaponVertexData(g, o.material, true);
-        magGlow.push(g);
-      } else {
-        bakeWeaponVertexData(g, o.material, false);
-        magOpaque.push(g);
-      }
-    });
-    magazine.position.copy(oldPos);
-    magazine.rotation.copy(oldRot);
-    magazine.updateMatrixWorld(true);
-    if (magOpaque.length) {
-      const merged = mergeGeometries(magOpaque, false);
-      merged.computeBoundingSphere();
-      magOpaque.forEach((g) => g.dispose());
-      cellTemplate.add(new Mesh(merged, weaponPaint));
-    }
-    if (magGlow.length) {
-      const merged = mergeGeometries(magGlow, false);
-      merged.computeBoundingSphere();
-      magGlow.forEach((g) => g.dispose());
-      cellTemplate.add(new Mesh(merged, weaponGlow));
-    }
+    const cellGeos = [];
+    const w = id === 'pistol' ? 0.032 : 0.044;
+    const h = id === 'pistol' ? 0.11 : 0.14;
+    const d = id === 'pistol' ? 0.042 : 0.068;
+    addBoxGeo(cellGeos, w, h, d, 0, 0, 0, _rmDark);
+    const mergedCell = mergeGeometries(cellGeos, false);
+    mergedCell.computeBoundingSphere();
+    cellGeos.forEach((g) => g.dispose());
+    cellTemplate.add(new Mesh(mergedCell, weaponPaint));
   }
 
+  accent.dispose();
   item.scale.setScalar(id === 'pistol' || id === 'knife' ? 0.9 : 0.76);
   const grips = [leftHand, rightHand].map((hand) =>
     hand.userData.basePosition.clone().multiplyScalar(item.scale.x),

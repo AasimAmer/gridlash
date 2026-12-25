@@ -32,8 +32,8 @@ const palette = {
 };
 
 const geometryCache = new Map();
-const unitSphere = new THREE.SphereGeometry(1, 16, 12);
-const unitCylinder = new THREE.CylinderGeometry(1, 1, 1, 12);
+const unitSphere = new THREE.SphereGeometry(1, 12, 9);
+const unitCylinder = new THREE.CylinderGeometry(1, 1, 1, 10);
 const unitBox = new THREE.BoxGeometry(1, 1, 1);
 const up = new THREE.Vector3(0, 1, 0);
 
@@ -105,7 +105,7 @@ function pivot(parent, xyz) {
 }
 
 // Angular plates follow a soft underlying mannequin, rather than floating boxes.
-function plate(parent, outline, depth, position, material, bevel = 0.012, bevelSegments = 2) {
+function plate(parent, outline, depth, position, material, bevel = 0.012, bevelSegments = 1) {
   const shape = new THREE.Shape();
   outline.forEach(([x, y], i) => (i ? shape.lineTo(x, y) : shape.moveTo(x, y)));
   shape.closePath();

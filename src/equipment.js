@@ -117,21 +117,19 @@ const metal = (color, roughness = 0.34, metalness = 0.72, bump = 0.16) =>
     normalScale: new T.Vector2(bump, bump),
   });
 
-const ceramic = new T.MeshPhysicalMaterial({
+const ceramic = new T.MeshStandardMaterial({
   color: 0xe6eef6,
-  roughness: 0.27,
-  metalness: 0.14,
-  clearcoat: 0.68,
-  clearcoatRoughness: 0.18,
+  roughness: 0.23,
+  metalness: 0.18,
+  envMapIntensity: 1.3,
   normalMap: brushedBump,
   normalScale: new T.Vector2(0.08, 0.08),
 });
-const frost = new T.MeshPhysicalMaterial({
+const frost = new T.MeshStandardMaterial({
   color: 0xbdcddf,
-  roughness: 0.3,
-  metalness: 0.36,
-  clearcoat: 0.45,
-  clearcoatRoughness: 0.22,
+  roughness: 0.25,
+  metalness: 0.4,
+  envMapIntensity: 1.28,
   normalMap: brushedBump,
   normalScale: new T.Vector2(0.11, 0.11),
 });
@@ -158,30 +156,27 @@ const rubber = new T.MeshStandardMaterial({
   roughness: 0.88,
   metalness: 0.06,
 });
-const blue = new T.MeshPhysicalMaterial({
+const blue = new T.MeshStandardMaterial({
   color: 0x1a62e0,
-  roughness: 0.24,
-  metalness: 0.42,
-  clearcoat: 0.82,
-  clearcoatRoughness: 0.16,
+  roughness: 0.2,
+  metalness: 0.48,
+  envMapIntensity: 1.35,
   normalMap: brushedBump,
   normalScale: new T.Vector2(0.1, 0.1),
 });
-const honey = new T.MeshPhysicalMaterial({
+const honey = new T.MeshStandardMaterial({
   color: 0xf08c20,
-  roughness: 0.28,
-  metalness: 0.34,
-  clearcoat: 0.72,
-  clearcoatRoughness: 0.18,
+  roughness: 0.24,
+  metalness: 0.38,
+  envMapIntensity: 1.3,
   normalMap: brushedBump,
   normalScale: new T.Vector2(0.1, 0.1),
 });
-const violetTrim = new T.MeshPhysicalMaterial({
+const violetTrim = new T.MeshStandardMaterial({
   color: 0x6250d4,
-  roughness: 0.26,
-  metalness: 0.42,
-  clearcoat: 0.76,
-  clearcoatRoughness: 0.16,
+  roughness: 0.22,
+  metalness: 0.48,
+  envMapIntensity: 1.32,
   normalMap: brushedBump,
   normalScale: new T.Vector2(0.1, 0.1),
 });
@@ -233,12 +228,12 @@ for (const m of [ceramic, frost, blue, honey, violetTrim, titanium]) {
 
 export function setWeaponMaterialQuality(usePhysical = true, useMaps = true) {
   weaponPhysicalEnabled = usePhysical;
-  ceramic.clearcoat = usePhysical ? activeSkinCeramicCoat : 0;
-  frost.clearcoat = usePhysical ? 0.45 : 0;
-  blue.clearcoat = usePhysical ? 0.82 : 0;
-  honey.clearcoat = usePhysical ? 0.72 : 0;
-  violetTrim.clearcoat = usePhysical ? 0.76 : 0;
-  for (const h of Object.values(holoGlass)) h.clearcoat = usePhysical ? 1.0 : 0;
+  ceramic.envMapIntensity = 1.0 + (usePhysical ? activeSkinCeramicCoat * 0.65 : 0.2);
+  frost.envMapIntensity = usePhysical ? 1.35 : 1.15;
+  blue.envMapIntensity = usePhysical ? 1.45 : 1.2;
+  honey.envMapIntensity = usePhysical ? 1.4 : 1.2;
+  violetTrim.envMapIntensity = usePhysical ? 1.42 : 1.2;
+  for (const h of Object.values(holoGlass)) h.envMapIntensity = usePhysical ? 1.75 : 1.35;
   const bMap = useMaps ? brushedBump : null;
   for (const m of [ceramic, frost, blue, honey, violetTrim, graphite, carbon, dark, slate, steel, titanium, copper, brass]) {
     if (m.normalMap !== bMap) {
@@ -262,7 +257,7 @@ export function applyWeaponSkin(skinId) {
   ceramic.roughness = p.ceramicRough;
   ceramic.metalness = p.ceramicMetal;
   activeSkinCeramicCoat = p.ceramicCoat;
-  ceramic.clearcoat = weaponPhysicalEnabled ? p.ceramicCoat : 0;
+  ceramic.envMapIntensity = 1.0 + (weaponPhysicalEnabled ? p.ceramicCoat * 0.65 : 0.2);
   frost.color.setHex(p.frost);
   blue.color.setHex(p.accent);
   honey.color.setHex(p.accent2);
@@ -272,51 +267,51 @@ export function applyWeaponSkin(skinId) {
 }
 
 const holoGlass = {
-  rifle: new T.MeshPhysicalMaterial({
+  rifle: new T.MeshStandardMaterial({
     color: 0x26b8d8,
     emissive: 0x0d4e66,
     emissiveIntensity: 0.35,
     transparent: true,
     opacity: 0.22,
-    roughness: 0.04,
-    metalness: 0.08,
-    clearcoat: 1.0,
+    roughness: 0.06,
+    metalness: 0.85,
+    envMapIntensity: 1.5,
     depthWrite: false,
     side: T.DoubleSide,
   }),
-  marksman: new T.MeshPhysicalMaterial({
+  marksman: new T.MeshStandardMaterial({
     color: 0xe8a038,
     emissive: 0x5c3408,
     emissiveIntensity: 0.35,
     transparent: true,
     opacity: 0.22,
-    roughness: 0.04,
-    metalness: 0.08,
-    clearcoat: 1.0,
+    roughness: 0.06,
+    metalness: 0.85,
+    envMapIntensity: 1.5,
     depthWrite: false,
     side: T.DoubleSide,
   }),
-  shotgun: new T.MeshPhysicalMaterial({
+  shotgun: new T.MeshStandardMaterial({
     color: 0xf08c28,
     emissive: 0x5e2c08,
     emissiveIntensity: 0.35,
     transparent: true,
     opacity: 0.22,
-    roughness: 0.04,
-    metalness: 0.08,
-    clearcoat: 1.0,
+    roughness: 0.06,
+    metalness: 0.85,
+    envMapIntensity: 1.5,
     depthWrite: false,
     side: T.DoubleSide,
   }),
-  railgun: new T.MeshPhysicalMaterial({
+  railgun: new T.MeshStandardMaterial({
     color: 0x3ef8c6,
     emissive: 0x0c5e4c,
     emissiveIntensity: 0.38,
     transparent: true,
     opacity: 0.22,
-    roughness: 0.04,
-    metalness: 0.08,
-    clearcoat: 1.0,
+    roughness: 0.06,
+    metalness: 0.85,
+    envMapIntensity: 1.5,
     depthWrite: false,
     side: T.DoubleSide,
   }),
