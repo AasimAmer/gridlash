@@ -39,6 +39,13 @@ const JUGGERNAUT = {
   boss: true,
 };
 const vec = (p) => new V(p.x, p.y, p.z);
+const _bDir = new V(),
+  _bEye = new V(),
+  _bEnd = new V(),
+  _bMuzzle = new V(),
+  _bLine = new V(),
+  _bImpact = new V(),
+  _hitOff = new V();
 const stock = () =>
   Object.fromEntries(WEAPON_IDS.map((id) => [id, { ammo: WEAPONS[id].mag, reserve: WEAPONS[id].reserve }]));
 const choose = (items) => items[Math.floor(Math.random() * items.length)];
@@ -56,6 +63,11 @@ export class Game {
     this._worldFx = {};
     this._zoneVec = new V();
     this._deathEye = new V();
+    this.rafAvgMs = 16.67;
+    this.pace60 = false;
+    this.slowHighHzTime = 0;
+    this.lastPresented = 0;
+    this.lastRaf = 0;
     this.bindInput();
     this.bindNetwork();
     this.frame = this.frame.bind(this);
@@ -340,15 +352,26 @@ export class Game {
     }
     const p = this.player,
       pr = this.profile;
-    const dir = p.pos.clone().sub(a.pos);
+    const dir = _bDir.subVectors(p.pos, a.pos);
     dir.y = 0;
     const distance = dir.length();
-    dir.normalize();
-    const eye = a.pos.clone();
+    if (distance > 1e-6) dir.multiplyScalar(1 / distance);
+    const eye = _bEye.copy(a.pos);
     eye.y += 1.54 - 0.405 * a.duck;
     const facing = -Math.sin(a.yaw) * dir.x - Math.cos(a.yaw) * dir.z;
     const aware = distance < 3.6 || facing > 0.22 || a.steering.seen > 0 || a.stagger > 0;
-    const sight = aware && distance < 42 && visible(this.arena.colliders, eye, p.eye);
+    let sight = false;
+    if (aware && distance < 42) {
+      if (a.stagger > 0 || distance < 5 || a._sightAt == null || this.elapsed >= a._sightAt) {
+        sight = visible(this.arena.colliders, eye, p.eye);
+        a._sightVal = sight;
+        a._sightAt = this.elapsed + 0.033 + (a.id % 4) * 0.004;
+      } else {
+        sight = !!a._sightVal;
+      }
+    } else {
+      a._sightVal = false;
+    }
     a.stagger = Math.max(0, a.stagger - dt * 6);
     if (a.ghostHold > 0) a.ghostHold -= dt;
     else if (a.ghostHealth > a.health) a.ghostHealth = Math.max(a.health, a.ghostHealth - dt * 78);
@@ -400,20 +423,20 @@ export class Game {
     const chance =
       pr.accuracy * pressure * (distance > 20 ? 0.6 : 1) * (p.motion > 0.74 ? 0.72 : 1) * (melee ? 0.7 : 1);
     const hit = Math.random() < chance;
-    const end = p.eye.clone();
+    const end = _bEnd.copy(p.eye);
     end.y -= 0.22;
     if (!hit) {
       end.x += dir.z * a.strafe * (0.75 + Math.random());
       end.z -= dir.x * a.strafe * (0.75 + Math.random());
       end.y += Math.random() - 0.5;
     }
-    const muzzle = a.pos.clone().addScaledVector(dir, 0.84);
+    const muzzle = _bMuzzle.copy(a.pos).addScaledVector(dir, 0.84);
     muzzle.x -= dir.z * 0.073;
     muzzle.z += dir.x * 0.073;
     muzzle.y += 1.42 - 0.405 * a.duck + Math.sin(a.pitch) * 0.49;
-    const line = end.clone().sub(muzzle).normalize();
+    const line = _bLine.subVectors(end, muzzle).normalize();
     const wall = wallDistance(this.arena.colliders, muzzle, line, 80);
-    const impact = muzzle.clone().addScaledVector(line, wall);
+    const impact = _bImpact.copy(muzzle).addScaledVector(line, wall);
     const landed = hit && wall >= muzzle.distanceTo(end) - 0.03;
     this.view.trail(muzzle, landed ? end : impact, false, a.weapon);
     this.sound.enemy(eye, a.weapon === 'sniper' ? 'sniper' : a.weapon === 'marksman' ? 'marksman' : 'bot');
@@ -442,7 +465,7 @@ export class Game {
     p.charging = p.chargeLockPlayed = p.railAutoFire = false;
     p.deaths++;
     p.respawn = this.online ? 3 : 2.25;
-    const offset = actor?.pos?.clone().sub(p.pos);
+    const offset = actor?.pos ? _hitOff.subVectors(actor.pos, p.pos) : null;
     const side = offset && offset.x * Math.cos(p.yaw) - offset.z * Math.sin(p.yaw) > 0 ? -1 : 1;
     p.death = { at: this.elapsed, killer: actor?.name || 'Opponent', side, duration: p.respawn };
     this.resetInput();
@@ -1295,13 +1318,37 @@ export class Game {
   }
   frame(now) {
     if (!this.active) return;
-    const dt = clamp((now - this.lastFrame) / 1000, 0, 0.05);
+    const rafDelta = this.lastRaf ? now - this.lastRaf : 16.67;
+    this.lastRaf = now;
+    if (rafDelta > 1 && rafDelta < 60) {
+      this.rafAvgMs += (rafDelta - this.rafAvgMs) * 0.06;
+    }
+    // Android high-refresh thermal guard: if display is >75Hz and sustained frame time
+    // cannot hold 90/120Hz cleanly (>13.5ms for >1.2s), pace cleanly to locked 60 FPS!
+    if (this.view?.perf?.enableThermalHalfSync && !this.pace60 && this.rafAvgMs < 13.0) {
+      if ((this.view.frameAvgMs || 16) > 13.5) {
+        this.slowHighHzTime += Math.min(rafDelta, 50) / 1000;
+        if (this.slowHighHzTime > 1.2) this.pace60 = true;
+      } else {
+        this.slowHighHzTime = Math.max(0, this.slowHighHzTime - 0.03);
+      }
+    }
+    if (this.pace60 && now - this.lastPresented < 15.2) {
+      this.raf = requestAnimationFrame(this.frame);
+      return;
+    }
+    const rawMs = now - this.lastFrame;
+    this.lastPresented = now;
+    if (this.view) {
+      this.view.targetFrameMs = this.pace60 ? 16.67 : Math.max(8.33, Math.min(16.67, this.rafAvgMs));
+    }
+    const dt = clamp(rawMs / 1000, 0, 0.05);
     this.lastFrame = now;
     if (!this.paused) {
       if (this.hitstop > 0) {
         this.hitstop -= dt;
       } else {
-        const steps = dt > 0.028 ? Math.min(3, Math.ceil(dt * 36)) : 1;
+        const steps = dt > 0.025 ? Math.min(3, Math.ceil(dt * 45)) : 1;
         for (let i = 0; i < steps && this.active; i++) this.tick(dt / steps);
       }
       if (this.active) this.render(dt);
@@ -1348,9 +1395,14 @@ export class Game {
     const canvas = this.view.gl.domElement;
     if (document.pointerLockElement !== canvas) {
       try {
-        canvas.requestPointerLock?.()?.catch(() => this.enableDrag());
+        const p = canvas.requestPointerLock?.({ unadjustedMovement: true });
+        if (p?.catch) p.catch(() => canvas.requestPointerLock?.()?.catch(() => this.enableDrag()));
       } catch {
-        this.enableDrag();
+        try {
+          canvas.requestPointerLock?.()?.catch(() => this.enableDrag());
+        } catch {
+          this.enableDrag();
+        }
       }
     }
   }
@@ -1486,6 +1538,7 @@ export class Game {
     window.addEventListener('mouseup', (e) => this.release('Mouse' + e.button));
     window.addEventListener('mousemove', (e) => {
       if (!playing() || !this.player.health || (!document.pointerLockElement && !e.buttons)) return;
+      if (Math.abs(e.movementX) > 400 || Math.abs(e.movementY) > 400) return;
       this.lookBy(e.movementX, e.movementY);
     });
     window.addEventListener(
@@ -1711,8 +1764,9 @@ export class Game {
             if (actor.buffer.length > 8) actor.buffer.shift();
           }
         }
+        if (actor.target) actor.target.set(b.x, b.y, b.z);
+        else actor.target = vec(b);
         return Object.assign(actor, {
-          target: vec(b),
           name: b.name,
           team: friend ? 'blue' : 'red',
           weapon: b.weapon,

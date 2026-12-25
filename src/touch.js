@@ -85,13 +85,31 @@ export class TouchPad {
       true,
     );
     this.hud.addEventListener('pointerdown', (e) => this.down(e));
-    this.hud.addEventListener('pointermove', (e) => this.move(e));
+    this.hud.addEventListener('pointermove', (e) => this.move(e), { passive: true });
     for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
       this.hud.addEventListener(name, (e) => this.up(e));
     }
     window.addEventListener('resize', () => {
+      this.invalidateLayout();
       if (!this.el.hidden) this.reset();
     });
+  }
+  invalidateLayout() {
+    this.stickHome = null;
+  }
+  measureStick() {
+    if (this.stickHome) return this.stickHome;
+    const prev = this.stick.style.transform;
+    if (prev) this.stick.style.transform = '';
+    const rect = this.stick.getBoundingClientRect();
+    if (prev) this.stick.style.transform = prev;
+    if (!rect.width) return { cx: innerWidth * 0.15, cy: innerHeight * 0.66, r: 46 };
+    this.stickHome = {
+      cx: rect.left + rect.width * 0.5,
+      cy: rect.top + rect.height * 0.5,
+      r: rect.width * 0.38,
+    };
+    return this.stickHome;
   }
   configure(input) {
     this.options = touchSettings(input ?? this.options);
@@ -100,10 +118,12 @@ export class TouchPad {
     this.el.classList.toggle('southpaw', left);
     this.buttons.alt.hidden = !alt;
     this.el.style.setProperty('--pad-scale', scale);
+    this.invalidateLayout();
   }
   show() {
     this.el.hidden = !this.enabled;
     this.hud.classList.toggle('touch-playing', this.enabled);
+    this.invalidateLayout();
     this.weapon(this.game.player.weapon);
   }
   hide() {
@@ -139,8 +159,7 @@ export class TouchPad {
   center() {
     Object.assign(this.axis, { x: 0, z: 0, sprint: false });
     this.stick.classList.remove('moving', 'running');
-    this.stick.style.removeProperty('left');
-    this.stick.style.removeProperty('top');
+    this.stick.style.transform = '';
     this.thumb.style.transform = '';
   }
   steer(dx, dy, r) {
@@ -151,7 +170,7 @@ export class TouchPad {
     this.axis.z = dy * dir;
     this.axis.sprint = -dy > r * (this.axis.sprint ? 1 : 1.22) && -dy > Math.abs(dx) * 0.65;
     this.stick.classList.toggle('running', this.axis.sprint);
-    this.thumb.style.transform = `translate(${this.axis.x * r}px,${this.axis.z * r}px)`;
+    this.thumb.style.transform = `translate3d(${(this.axis.x * r).toFixed(1)}px,${(this.axis.z * r).toFixed(1)}px,0)`;
   }
   setFullscreen(active) {
     const btn = this.buttons.full;
@@ -180,17 +199,16 @@ export class TouchPad {
     this.points.set(e.pointerId, point);
     this.el.setPointerCapture(e.pointerId);
     if (role === 'stick') {
-      const rect = this.stick.getBoundingClientRect(),
-        parent = this.el.getBoundingClientRect();
-      const r = (point.r = rect.width * 0.38);
-      const cx = rect.left + rect.width / 2,
-        cy = rect.top + rect.height / 2;
-      if (Math.hypot(x - cx, y - cy) <= r * 1.4) {
-        point.x = cx;
-        point.y = cy;
+      const home = this.measureStick();
+      const r = (point.r = home.r);
+      if (Math.hypot(x - home.cx, y - home.cy) <= r * 1.4) {
+        point.x = home.cx;
+        point.y = home.cy;
+        this.stick.style.transform = '';
       } else {
-        this.stick.style.left = x - parent.left + 'px';
-        this.stick.style.top = y - parent.top + 'px';
+        const ox = x - home.cx;
+        const oy = y - home.cy;
+        this.stick.style.transform = `translate3d(calc(-50% + ${ox.toFixed(1)}px),calc(-50% + ${oy.toFixed(1)}px),0)`;
       }
       this.stick.classList.add('moving');
       this.steer(x - point.x, y - point.y, r);
@@ -206,15 +224,26 @@ export class TouchPad {
   move(e) {
     const point = this.points.get(e.pointerId);
     if (!point) return;
-    const dx = e.clientX - point.x,
-      dy = e.clientY - point.y;
-    if (point.role === 'stick') return this.steer(dx, dy, point.r);
-    if (['look', 'fire', 'aim'].includes(point.role)) {
-      const scale = (1100 / Math.max(500, innerWidth)) * this.options.speed;
-      this.game.lookBy(dx * scale, dy * scale);
+    const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
+    const samples = coalesced && coalesced.length ? coalesced : [e];
+    if (point.role === 'stick') {
+      const last = samples[samples.length - 1];
+      this.steer(last.clientX - point.x, last.clientY - point.y, point.r);
+      return;
     }
-    point.x = e.clientX;
-    point.y = e.clientY;
+    if (point.role === 'look' || point.role === 'fire' || point.role === 'aim') {
+      const scale = (1100 / Math.max(500, innerWidth)) * this.options.speed;
+      let totalDx = 0;
+      let totalDy = 0;
+      for (let i = 0; i < samples.length; i++) {
+        const s = samples[i];
+        totalDx += s.clientX - point.x;
+        totalDy += s.clientY - point.y;
+        point.x = s.clientX;
+        point.y = s.clientY;
+      }
+      if (totalDx || totalDy) this.game.lookBy(totalDx * scale, totalDy * scale);
+    }
   }
   up(e) {
     const point = this.points.get(e.pointerId);

@@ -308,8 +308,7 @@
   transform: translateX(-50%);
   min-width: 204px;
   padding: 5px 14px 6px;
-  background: rgba(16, 38, 76, 0.84);
-  backdrop-filter: blur(10px);
+  background: linear-gradient(180deg, rgba(16, 38, 76, 0.9), rgba(10, 24, 50, 0.94));
   border: 1px solid var(--hairline-strong);
   border-top: 2px solid var(--ink-ceramic);
   text-align: center;
@@ -361,8 +360,7 @@
   right: 26px;
   top: 118px;
   padding: 8px 16px;
-  background: rgba(16, 40, 82, 0.9);
-  backdrop-filter: blur(10px);
+  background: linear-gradient(180deg, rgba(16, 40, 82, 0.92), rgba(10, 24, 52, 0.95));
   border: 1px solid var(--hairline-strong);
   border-right: 3px solid var(--volt);
   box-shadow: 0 10px 26px rgba(6, 18, 42, 0.52);
@@ -419,8 +417,7 @@
   font: 500 clamp(10px, 1.35vh, 14px)/1.1 var(--mono);
   letter-spacing: 0.08em;
   padding: 6px 18px 6px 6px;
-  background: rgba(16, 38, 76, 0.88);
-  backdrop-filter: blur(10px);
+  background: linear-gradient(180deg, rgba(16, 38, 76, 0.9), rgba(10, 24, 50, 0.94));
   border: 1px solid var(--hairline-strong);
   border-left: 3px solid var(--accent);
   clip-path: polygon(0 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
@@ -980,8 +977,7 @@
   bottom: 20%;
   transform: translateX(-50%);
   padding: 6px 14px;
-  background: rgba(16, 38, 76, 0.86);
-  backdrop-filter: blur(8px);
+  background: linear-gradient(180deg, rgba(16, 38, 76, 0.9), rgba(10, 24, 50, 0.94));
   border: 1px solid var(--hairline-strong);
   font: 500 max(12px, 1.55em) var(--mono);
   text-transform: uppercase;
@@ -1223,8 +1219,7 @@
   bottom: 16%;
   transform: translateX(-50%);
   padding: 0.65em 1.15em;
-  background: rgba(16, 38, 76, 0.84);
-  backdrop-filter: blur(10px);
+  background: linear-gradient(180deg, rgba(16, 38, 76, 0.9), rgba(10, 24, 50, 0.94));
   border: 1px solid var(--hairline-strong);
   border-bottom: 2px solid var(--volt);
   font: 500 clamp(10px, 1.45vh, 14px) var(--mono);
@@ -1271,7 +1266,11 @@
   }
 }
 
-/* Performance & Ultra Low presets: disable live backdrop-filter blur and drop-shadow compositing */
+/* Zero live backdrop-filter blur over active gameplay WebGL canvas on all presets */
+#hud,
+#hud *,
+#hud *::before,
+#hud *::after,
 [data-quality='low'] #hud,
 [data-quality='low'] #hud *,
 [data-quality='low'] #hud *::before,
@@ -1302,7 +1301,7 @@
 #killfeed,
 #enemy-bars,
 #dmg-popups {
-  contain: layout style;
+  contain: layout style paint;
 }
 
 .hud-telemetry {

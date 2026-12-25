@@ -62,6 +62,7 @@ function texture(kind, floor, size = 256) {
 }
 
 const _dummy = new T.Object3D();
+const _dirtyKinds = new Set();
 
 export function installStations(map, texSize = 256) {
   const iconSize = texSize >= 256 ? 256 : 128;
@@ -139,7 +140,7 @@ export function installStations(map, texSize = 256) {
       });
       rippleInst.instanceMatrix.needsUpdate = true;
     }
-    const dirtyKinds = new Set();
+    _dirtyKinds.clear();
     map.stations.forEach((s, i) => {
       const icon = icons[i];
       if (!icon) return;
@@ -153,11 +154,11 @@ export function installStations(map, texSize = 256) {
           _dummy.scale.setScalar(show ? info.scale : 0);
           _dummy.updateMatrix();
           discMeshes[info.kind].setMatrixAt(info.slot, _dummy.matrix);
-          dirtyKinds.add(info.kind);
+          _dirtyKinds.add(info.kind);
         }
       }
       if (show) icon.position.set(s.x, s.y + 1.04 + 0.1 * Math.sin(3 * time + i), s.z);
     });
-    for (const kind of dirtyKinds) discMeshes[kind].instanceMatrix.needsUpdate = true;
+    for (const kind of _dirtyKinds) discMeshes[kind].instanceMatrix.needsUpdate = true;
   };
 }

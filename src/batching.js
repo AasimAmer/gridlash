@@ -249,6 +249,9 @@ uniform vec3 uFillCol;
 varying vec4 vFinish;
 varying vec3 vLocal;
 varying vec3 vObjNorm;
+float glPow2(float x) { return x * x; }
+float glPow4(float x) { float x2 = x * x; return x2 * x2; }
+float glPow16(float x) { float x2 = x * x; float x4 = x2 * x2; float x8 = x4 * x4; return x8 * x8; }
 #ifndef MOBILE_LITE
 vec2 triplanarUv(vec3 p, vec3 n) {
   vec3 an = abs(n);
@@ -343,8 +346,11 @@ vec2 triplanarUv(vec3 p, vec3 n) {
       vec3 giBounce = mix(uGroundHigh * 0.72, uSkyHorizon * 0.58, skyHemi);
       outgoingLight += diffuseColor.rgb * giBounce * vFinish.z * mix(0.76, 0.52, isFabric);
       vec3 reflLite = normalize(inverseTransformDirection(reflect(-viewDir, normal), viewMatrix));
-      float sunSpecLite = pow(max(dot(reflLite, uSunDir), 0.0), mix(42.0, 110.0, isGlass));
-      float rimFresnel = pow(1.0 - ndv, 3.2);
+      float sdLite = max(dot(reflLite, uSunDir), 0.0);
+      float sdLite32 = glPow16(sdLite) * glPow16(sdLite);
+      float sunSpecLite = mix(sdLite32 * sdLite * sdLite * sdLite * sdLite, sdLite32 * sdLite32 * sdLite32, isGlass);
+      float omLite = 1.0 - ndv;
+      float rimFresnel = omLite * omLite * omLite;
       float specMask = (1.0 - isFabric * 0.85) * vFinish.z;
       outgoingLight += (uSunCol * sunSpecLite * mix(0.75, 1.35, isGlass) + (uSkyHorizon * 0.42 + uFillCol * 0.34) * rimFresnel) * specMask;
       #else
@@ -353,22 +359,28 @@ vec2 triplanarUv(vec3 p, vec3 n) {
       // Dynamic per-arena HDR sci-fi sky + sunlit horizon + architectural floor reflection dome:
       // bots' clearcoat & metallic bevels automatically inherit Grid, Relay, or Foundry lighting!
       float ry = refl.y;
-      vec3 skyCol = mix(uSkyHorizon, uSkyZenith, pow(clamp(ry, 0.0, 1.0), 0.58));
-      float cloudBand = exp(-pow((ry - 0.12) * 5.4, 2.0)) * (0.72 + 0.28 * sin(refl.x * 5.2 + refl.z * 3.8));
+      vec3 skyCol = mix(uSkyHorizon, uSkyZenith, sqrt(clamp(ry, 0.0, 1.0)));
+      float cloudBand = exp(-glPow2((ry - 0.12) * 5.4)) * (0.72 + 0.28 * sin(refl.x * 5.2 + refl.z * 3.8));
       skyCol += uCloudTint * cloudBand * 1.15;
       vec3 groundCol = mix(uGroundLow, uGroundHigh, smoothstep(-0.04, -0.44, ry));
       vec3 envDome = mix(groundCol, skyCol, smoothstep(-0.04, 0.05, ry));
 
-      float sunSpecTight = pow(max(dot(refl, uSunDir), 0.0), mix(72.0, 160.0, isGlass));
-      float sunSpecBroad = pow(max(dot(refl, uSunDir), 0.0), 18.0);
-      float fillSpec = pow(max(dot(refl, uFillDir), 0.0), 26.0);
+      float sd = max(dot(refl, uSunDir), 0.0);
+      float fd = max(dot(refl, uFillDir), 0.0);
+      float sd16 = glPow16(sd);
+      float sd64 = glPow4(sd16);
+      float sunSpecTight = mix(sd64 * sd16 * sd * sd, sd64 * sd64 * sd16 * sd16, isGlass);
+      float sunSpecBroad = sd16 * sd * sd;
+      float fd4 = glPow4(fd);
+      float fillSpec = glPow16(fd) * fd4 * fd4 * fd * fd;
 
       // 1) Color-preserving arena GI bounce keeps shaded armor luminous & atmospherically grounded.
       vec3 giBounce = mix(uGroundHigh * 0.72, uSkyHorizon * 0.58, skyHemi);
       outgoingLight += diffuseColor.rgb * giBounce * vFinish.z * mix(0.72, 0.48, isFabric);
 
       // 2) Physically-accurate dielectric clearcoat (F0 = 0.04 facing -> crisp Fresnel sky/sci-fi rim at bevels!).
-      float ccFresnel = 0.04 + 0.96 * pow(1.0 - ndv, 4.2);
+      float om = 1.0 - ndv;
+      float ccFresnel = 0.04 + 0.96 * glPow4(om);
       float isBareMetal = isArmor * smoothstep(0.58, 0.74, vFinish.y);
       float ccMask = isArmor * (1.0 - isBareMetal);
       vec3 ccRefl = envDome * (0.04 + 0.90 * ccFresnel) + uSunCol * (sunSpecTight * 1.25 + sunSpecBroad * 0.11) + uFillCol * (fillSpec * 0.34);
@@ -382,7 +394,7 @@ vec2 triplanarUv(vec3 p, vec3 n) {
       outgoingLight += isGlass * (envDome * (0.16 + 0.78 * ccFresnel) + uSunCol * sunSpecTight * 1.5 + uFillCol * fillSpec * 0.42);
 
       // 5) Micro-velvet Charlie cloth sheen tinted subtly by arena rim light on ballistic carbon-hex undersuit.
-      float clothRim = pow(1.0 - ndv, 2.4);
+      float clothRim = om * om * sqrt(om);
       outgoingLight += isFabric * mix(uGroundHigh * 0.32, uFillCol * 0.28, skyHemi) * clothRim * vFinish.z;
       #endif
       #include <opaque_fragment>
@@ -405,6 +417,35 @@ weaponPaint.onBeforeCompile = (shader) => {
 };
 export const weaponGlow = new MeshBasicMaterial({ vertexColors: true, toneMapped: false });
 const actorGlow = new MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+
+export function createTexturedVertexPaint(normalMap, roughnessMap, normalScale) {
+  const mat = new MeshStandardMaterial({
+    vertexColors: true,
+    normalMap,
+    normalScale: normalScale?.clone ? normalScale.clone() : normalScale,
+    roughnessMap,
+    roughness: 1,
+    metalness: 0.5,
+  });
+  mat.customProgramCacheKey = () => 'map-vcolor-nrm';
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader =
+      'attribute vec2 vRoughMetal; varying vec2 vRM;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvRM = vRoughMetal;');
+    shader.fragmentShader =
+      'varying vec2 vRM;\n' +
+      shader.fragmentShader
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `float roughnessFactor = clamp(vRM.x, 0.06, 0.96);
+          #ifdef USE_ROUGHNESSMAP
+            roughnessFactor *= texture2D( roughnessMap, vRoughnessMapUv ).g;
+          #endif`,
+        )
+        .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = clamp(vRM.y, 0.0, 1.0);');
+  };
+  return mat;
+}
 
 export function bakeWeaponVertexData(g, mat, emissiveMode = false) {
   const count = g.attributes.position.count;

@@ -174,6 +174,7 @@ export class HUD {
       shieldBar: $('shield-bar'),
       shieldPill: $('shield-pill'),
       reloadProg: $('reload-progress'),
+      ammoReserveWrap: $('ammo')?.nextElementSibling || null,
       scope: $('scope'),
       crosshair: $('crosshair'),
       hitMarker: $('hit-marker'),
@@ -189,6 +190,9 @@ export class HUD {
       fragHud: $('frag-hud'),
       sonarHud: $('sonar-hud'),
       board: $('scoreboard'),
+      netStat: $('net-stat'),
+      streakBanner: $('streak-banner'),
+      medalToast: $('medal-toast'),
     };
     this.textCache = {};
     const nodeIds = [
@@ -643,16 +647,6 @@ export class HUD {
               : 'FIRST TO ' + mode.goal,
       );
     }
-    this.boostTime -= dt;
-    if (this.boostTime <= 0) $('buff').style.color = COLORS.speed;
-    this.put(
-      'buff',
-      this.boostTime > 0
-        ? this.boostText
-        : p.boost > 0
-          ? (run?.chain === 4 && run.expires > elapsed ? 'OVERDRIVE  ' : 'SPEED  ') + Math.ceil(p.boost) + 's'
-          : '',
-    );
     const els = this.els || {};
     const prev = this.prev || (this.prev = {});
     const setStyle = (key, el, prop, val) => {
@@ -673,6 +667,18 @@ export class HUD {
         el.classList.toggle(cls, on);
       }
     };
+    this.boostTime -= dt;
+    const buffEl = els.buff || $('buff');
+    const buffCol = this.boostTime <= 0 ? COLORS.speed : null;
+    if (buffCol && buffEl) setStyle('buffCol', buffEl, 'color', buffCol);
+    this.put(
+      'buff',
+      this.boostTime > 0
+        ? this.boostText
+        : p.boost > 0
+          ? (run?.chain === 4 && run.expires > elapsed ? 'OVERDRIVE  ' : 'SPEED  ') + Math.ceil(p.boost) + 's'
+          : '',
+    );
 
     this.put('health', Math.ceil(p.health));
     const hudEl = els.hud || $('hud');
@@ -724,7 +730,8 @@ export class HUD {
     this.put('deaths-label', p.deaths + ' DEATHS');
     this.put('ammo', spec.mag ? pad(inv.ammo) : '∞');
     this.put('reserve', spec.mag ? inv.reserve : '');
-    $('ammo').nextElementSibling.hidden = !spec.mag;
+    const resWrap = els.ammoReserveWrap || $('ammo').nextElementSibling;
+    if (resWrap && resWrap.hidden !== !spec.mag) resWrap.hidden = !spec.mag;
     this.put(
       'reload-indicator',
       p.reload >= 0
@@ -780,49 +787,72 @@ export class HUD {
     this.noticeTime -= dt;
     if (this.streakTime > 0) {
       this.streakTime -= dt;
-      if (this.streakTime <= 0) $('streak-banner')?.classList.remove('show');
+      if (this.streakTime <= 0) (els.streakBanner || $('streak-banner'))?.classList.remove('show');
     }
     if (this.medalTime > 0) {
       this.medalTime -= dt;
-      if (this.medalTime <= 0) $('medal-toast')?.classList.remove('show');
+      if (this.medalTime <= 0) (els.medalToast || $('medal-toast'))?.classList.remove('show');
     }
-    const ctrlHud = $('control-hud');
+    const ctrlHud = els.ctrlHud || $('control-hud');
     if (ctrlHud && game.control) {
-      ctrlHud.hidden = !p.health;
-      ctrlHud.className = game.control.state || 'neutral';
+      const hideCtrl = !p.health;
+      if (ctrlHud.hidden !== hideCtrl) ctrlHud.hidden = hideCtrl;
+      const ctrlCls = game.control.state || 'neutral';
+      if (prev.ctrlCls !== ctrlCls) {
+        prev.ctrlCls = ctrlCls;
+        ctrlHud.className = ctrlCls;
+      }
       this.put('ctrl-label', game.control.zone.label);
-      const label = `${(game.control.state || 'neutral').toUpperCase()} · ${Math.max(0, Math.ceil(game.control.timer))}S`;
+      const label = `${ctrlCls.toUpperCase()} · ${Math.max(0, Math.ceil(game.control.timer))}S`;
       this.put('ctrl-state', label);
-      ctrlHud.children[1].firstElementChild.style.transform =
-        'scaleX(' + Math.max(0, Math.min(1, game.control.progress)) + ')';
+      setStyle(
+        'ctrlScale',
+        ctrlHud.children[1].firstElementChild,
+        'transform',
+        'scaleX(' + Math.max(0, Math.min(1, game.control.progress)).toFixed(3) + ')',
+      );
     }
-    const dash = $('dash-hud');
+    const dash = els.dashHud || $('dash-hud');
     if (dash) {
       const ch = p.dashCharges ?? 2;
-      dash.classList.toggle('ready', ch > 0);
+      setCls('dashR', dash, 'ready', ch > 0);
       const pips = dash.lastElementChild.children;
-      pips[0].classList.toggle('on', ch >= 1);
-      pips[1].classList.toggle('on', ch >= 2);
+      setCls('dash0', pips[0], 'on', ch >= 1);
+      setCls('dash1', pips[1], 'on', ch >= 2);
     }
-    const frag = $('frag-hud');
+    const frag = els.fragHud || $('frag-hud');
     if (frag) {
       const cd = p.grenadeCd || 0;
       const ready = cd <= 0;
-      frag.classList.toggle('ready', ready);
+      setCls('fragR', frag, 'ready', ready);
       const label = ready ? 'FRAG' : Math.ceil(cd) + 'S';
-      if (frag.children[1].textContent !== label) frag.children[1].textContent = label;
-      frag.children[2].firstElementChild.style.transform =
-        'scaleX(' + Math.max(0, Math.min(1, 1 - cd / 9)) + ')';
+      if (prev.fragL !== label) {
+        prev.fragL = label;
+        frag.children[1].textContent = label;
+      }
+      setStyle(
+        'fragS',
+        frag.children[2].firstElementChild,
+        'transform',
+        'scaleX(' + Math.max(0, Math.min(1, 1 - cd / 9)).toFixed(3) + ')',
+      );
     }
-    const sonar = $('sonar-hud');
+    const sonar = els.sonarHud || $('sonar-hud');
     if (sonar) {
       const cd = p.sonarCd || 0;
       const ready = cd <= 0;
-      sonar.classList.toggle('ready', ready);
+      setCls('sonarR', sonar, 'ready', ready);
       const label = ready ? 'SCAN' : Math.ceil(cd) + 'S';
-      if (sonar.children[1].textContent !== label) sonar.children[1].textContent = label;
-      sonar.children[2].firstElementChild.style.transform =
-        'scaleX(' + Math.max(0, Math.min(1, 1 - cd / 16)) + ')';
+      if (prev.sonarL !== label) {
+        prev.sonarL = label;
+        sonar.children[1].textContent = label;
+      }
+      setStyle(
+        'sonarS',
+        sonar.children[2].firstElementChild,
+        'transform',
+        'scaleX(' + Math.max(0, Math.min(1, 1 - cd / 16)).toFixed(3) + ')',
+      );
     }
     const perf = els.perf || $('perf-hud');
     if (perf && !perf.hidden && game.view?.gl && elapsed >= (this.nextPerf || 0)) {

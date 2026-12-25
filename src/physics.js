@@ -7,27 +7,122 @@ const ray = new Ray(),
   point = new Vector3(),
   delta = new Vector3();
 const hurtbox = new Box3();
-const rayOrigin = [],
-  rayDirection = [],
-  slopeMin = [],
-  slopeMax = [];
+const rayOrigin = [0, 0, 0],
+  rayDirection = [0, 0, 0],
+  slopeMin = [0, 0, 0],
+  slopeMax = [0, 0, 0];
+
+// Lazy WeakMap cache flattens axis-aligned colliders into contiguous Float64Array slabs
+// (zero Three.Ray.intersectBox / Math.sqrt / .toArray() allocations per ray!).
+const colliderCache = new WeakMap();
+function getCachedColliders(colliders) {
+  let cached = colliderCache.get(colliders);
+  if (cached && cached.length === colliders.length) return cached;
+  const slopes = [];
+  let aabbCount = 0;
+  for (let i = 0; i < colliders.length; i++) {
+    if (colliders[i].slope) slopes.push(colliders[i]);
+    else aabbCount++;
+  }
+  const aabbs = new Float64Array(aabbCount * 6);
+  let k = 0;
+  for (let i = 0; i < colliders.length; i++) {
+    const b = colliders[i];
+    if (b.slope) continue;
+    aabbs[k++] = b.min.x;
+    aabbs[k++] = b.min.y;
+    aabbs[k++] = b.min.z;
+    aabbs[k++] = b.max.x;
+    aabbs[k++] = b.max.y;
+    aabbs[k++] = b.max.z;
+  }
+  cached = { length: colliders.length, aabbs, aabbCount, slopes };
+  colliderCache.set(colliders, cached);
+  return cached;
+}
 
 // Return the distance to the first surface. Green lights and painted markings
 // are cosmetic, so bullets and bot vision share the same solid geometry.
 export function wallDistance(colliders, origin, dir, limit = 100) {
-  ray.set(origin, dir);
-  origin.toArray(rayOrigin);
-  dir.toArray(rayDirection);
+  const ox = origin.x,
+    oy = origin.y,
+    oz = origin.z;
+  const dx = dir.x,
+    dy = dir.y,
+    dz = dir.z;
+  const invX = Math.abs(dx) > 1e-12 ? 1 / dx : 0;
+  const invY = Math.abs(dy) > 1e-12 ? 1 / dy : 0;
+  const invZ = Math.abs(dz) > 1e-12 ? 1 / dz : 0;
   let best = limit;
-  for (const box of colliders) {
-    if (box.slope) {
-      best = Math.min(
-        best,
-        rayBox(rayOrigin, rayDirection, box.min.toArray(slopeMin), box.max.toArray(slopeMax), box.slope),
-      );
-    } else if (ray.intersectBox(box, point)) best = Math.min(best, origin.distanceTo(point));
+  if (dy < 0) {
+    const tFloor = -oy * invY;
+    if (tFloor >= 0 && tFloor < best) best = tFloor;
   }
-  if (dir.y < 0) best = Math.min(best, -origin.y / dir.y);
+
+  const { aabbs, aabbCount, slopes } = getCachedColliders(colliders);
+  for (let i = 0, k = 0; i < aabbCount; i++, k += 6) {
+    const minX = aabbs[k],
+      minY = aabbs[k + 1],
+      minZ = aabbs[k + 2],
+      maxX = aabbs[k + 3],
+      maxY = aabbs[k + 4],
+      maxZ = aabbs[k + 5];
+
+    let tmin, tmax;
+    if (invX !== 0) {
+      const tx1 = (minX - ox) * invX;
+      const tx2 = (maxX - ox) * invX;
+      tmin = tx1 < tx2 ? tx1 : tx2;
+      tmax = tx1 > tx2 ? tx1 : tx2;
+    } else if (ox < minX || ox > maxX) continue;
+    else {
+      tmin = -Infinity;
+      tmax = Infinity;
+    }
+
+    if (invY !== 0) {
+      const ty1 = (minY - oy) * invY;
+      const ty2 = (maxY - oy) * invY;
+      const nmin = ty1 < ty2 ? ty1 : ty2;
+      const nmax = ty1 > ty2 ? ty1 : ty2;
+      if (nmin > tmin) tmin = nmin;
+      if (nmax < tmax) tmax = nmax;
+    } else if (oy < minY || oy > maxY) continue;
+    if (tmax < tmin || tmax < 0 || tmin >= best) continue;
+
+    if (invZ !== 0) {
+      const tz1 = (minZ - oz) * invZ;
+      const tz2 = (maxZ - oz) * invZ;
+      const nmin = tz1 < tz2 ? tz1 : tz2;
+      const nmax = tz1 > tz2 ? tz1 : tz2;
+      if (nmin > tmin) tmin = nmin;
+      if (nmax < tmax) tmax = nmax;
+    } else if (oz < minZ || oz > maxZ) continue;
+    if (tmax < tmin || tmax < 0) continue;
+
+    const tHit = tmin >= 0 ? tmin : tmax;
+    if (tHit < best) best = tHit;
+  }
+
+  if (slopes.length) {
+    rayOrigin[0] = ox;
+    rayOrigin[1] = oy;
+    rayOrigin[2] = oz;
+    rayDirection[0] = dx;
+    rayDirection[1] = dy;
+    rayDirection[2] = dz;
+    for (let i = 0; i < slopes.length; i++) {
+      const box = slopes[i];
+      slopeMin[0] = box.min.x;
+      slopeMin[1] = box.min.y;
+      slopeMin[2] = box.min.z;
+      slopeMax[0] = box.max.x;
+      slopeMax[1] = box.max.y;
+      slopeMax[2] = box.max.z;
+      const d = rayBox(rayOrigin, rayDirection, slopeMin, slopeMax, box.slope);
+      if (d < best) best = d;
+    }
+  }
   return best;
 }
 

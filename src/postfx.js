@@ -65,7 +65,7 @@ export const GRADES = {
 };
 
 const FULLSCREEN_VERT = `
-varying vec2 vUv;
+varying highp vec2 vUv;
 void main() {
   vUv = uv;
   gl_Position = vec4(position.xy, 0.0, 1.0);
@@ -74,12 +74,13 @@ void main() {
 
 // Firefly-safe Karis-weighted HDR bright-pass prefilter with soft threshold knee.
 const PREFILTER_FRAG = `
+precision mediump float;
 uniform sampler2D tDiffuse;
-uniform vec2 uTexel;
-uniform vec2 uUvScale;
-uniform vec2 uUvMax;
+uniform highp vec2 uTexel;
+uniform highp vec2 uUvScale;
+uniform highp vec2 uUvMax;
 uniform float uThreshold;
-varying vec2 vUv;
+varying highp vec2 vUv;
 
 vec3 softClamp(vec3 c) {
   float m = max(max(c.r, c.g), c.b);
@@ -115,9 +116,10 @@ void main() {
 
 // Progressive Dual-Kawase tent downsample with subtle sci-fi horizontal anamorphic spread.
 const DOWNSAMPLE_FRAG = `
+precision mediump float;
 uniform sampler2D tDiffuse;
-uniform vec2 uTexel;
-varying vec2 vUv;
+uniform highp vec2 uTexel;
+varying highp vec2 vUv;
 void main() {
   vec2 dx = vec2(uTexel.x * 1.45, 0.0);
   vec2 dy = vec2(0.0, uTexel.y * 1.05);
@@ -136,11 +138,12 @@ void main() {
 
 // Silky 9-tap tent upsample combining lower bloom mip with higher mip.
 const UPSAMPLE_FRAG = `
+precision mediump float;
 uniform sampler2D tLow;
 uniform sampler2D tHigh;
-uniform vec2 uTexel;
+uniform highp vec2 uTexel;
 uniform float uWeight;
-varying vec2 vUv;
+varying highp vec2 vUv;
 void main() {
   vec2 d = uTexel * vec2(1.42, 1.12);
   vec3 blur = texture2D(tLow, vUv).rgb * 4.0;
@@ -156,13 +159,17 @@ void main() {
 }
 `;
 
-// Single-pass AAA sci-fi composite: HDR Bloom -> ACES Filmic -> sRGB Display-Space Color Grade
+// Single-pass AAA sci-fi composite: optional inline FXAA (zero extra pass on Android) ->
+// HDR Bloom -> ACES Filmic -> sRGB Display-Space Color Grade
 // (Shadow Toe Lift, Split-Tone Shadows/Highlights, Filmic Contrast, Vibrance, Optical Vignette & IGN Dither).
 const COMPOSITE_FRAG = `
+precision mediump float;
 uniform sampler2D tScene;
 uniform sampler2D tBloom;
-uniform vec2 uUvScale;
-uniform vec2 uUvMax;
+uniform highp vec2 uUvScale;
+uniform highp vec2 uUvMax;
+uniform highp vec2 uInvRes;
+uniform float uFxaa;
 uniform float uExposure;
 uniform float uContrast;
 uniform float uShadowLift;
@@ -180,7 +187,37 @@ uniform float uShockRadius;
 uniform float uShockStrength;
 uniform vec3 uShadowTint;
 uniform vec3 uHighlightTint;
-varying vec2 vUv;
+varying highp vec2 vUv;
+
+float fxaaLuma(vec3 c) {
+  return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+// Fast 5-tap sub-pixel edge-aware FXAA lite (runs inline with zero extra FBO pass).
+vec3 sampleSceneAA(highp vec2 uv) {
+  highp vec2 cUv = clamp(uv * uUvScale, vec2(0.0), uUvMax);
+  vec3 cM = texture2D(tScene, cUv).rgb;
+  if (uFxaa < 0.5) return cM;
+  highp vec2 px = uInvRes * uUvScale;
+  vec3 cN = texture2D(tScene, clamp(cUv + vec2(0.0, -px.y), vec2(0.0), uUvMax)).rgb;
+  vec3 cS = texture2D(tScene, clamp(cUv + vec2(0.0,  px.y), vec2(0.0), uUvMax)).rgb;
+  vec3 cW = texture2D(tScene, clamp(cUv + vec2(-px.x, 0.0), vec2(0.0), uUvMax)).rgb;
+  vec3 cE = texture2D(tScene, clamp(cUv + vec2( px.x, 0.0), vec2(0.0), uUvMax)).rgb;
+  float lM = fxaaLuma(cM);
+  float lN = fxaaLuma(cN);
+  float lS = fxaaLuma(cS);
+  float lW = fxaaLuma(cW);
+  float lE = fxaaLuma(cE);
+  float lMin = min(lM, min(min(lN, lS), min(lW, lE)));
+  float lMax = max(lM, max(max(lN, lS), max(lW, lE)));
+  float range = lMax - lMin;
+  if (range < max(0.04, lMax * 0.125)) return cM;
+  vec2 dir = vec2(abs(lW + lE - 2.0 * lM), abs(lN + lS - 2.0 * lM));
+  bool horz = dir.y >= dir.x;
+  vec3 blend = horz ? (cN + cS) * 0.5 : (cW + cE) * 0.5;
+  float k = clamp(range / max(lMax, 0.08), 0.0, 0.72) * 0.55;
+  return mix(cM, blend, k);
+}
 
 // Calibrated ACES Filmic fit (Stephen Hill / Three.js RRT+ODT).
 vec3 acesFilmic(vec3 x) {
@@ -227,11 +264,19 @@ void main() {
   vec3 hdr;
   if (caAmt > 0.0001) {
     vec2 shift = centered * (r2 * caAmt * 4.0);
-    hdr.r = texture2D(tScene, clamp((punchUv + shift) * uUvScale, vec2(0.0), uUvMax)).r;
-    hdr.g = texture2D(tScene, clamp(punchUv * uUvScale, vec2(0.0), uUvMax)).g;
-    hdr.b = texture2D(tScene, clamp((punchUv - shift) * uUvScale, vec2(0.0), uUvMax)).b;
+    if (uFxaa > 0.5) {
+      vec3 aaBase = sampleSceneAA(punchUv);
+      hdr.r = texture2D(tScene, clamp((punchUv + shift) * uUvScale, vec2(0.0), uUvMax)).r;
+      hdr.g = aaBase.g;
+      hdr.b = texture2D(tScene, clamp((punchUv - shift) * uUvScale, vec2(0.0), uUvMax)).b;
+      hdr = mix(aaBase, hdr, 0.72);
+    } else {
+      hdr.r = texture2D(tScene, clamp((punchUv + shift) * uUvScale, vec2(0.0), uUvMax)).r;
+      hdr.g = texture2D(tScene, clamp(punchUv * uUvScale, vec2(0.0), uUvMax)).g;
+      hdr.b = texture2D(tScene, clamp((punchUv - shift) * uUvScale, vec2(0.0), uUvMax)).b;
+    }
   } else {
-    hdr = texture2D(tScene, clamp(punchUv * uUvScale, vec2(0.0), uUvMax)).rgb;
+    hdr = sampleSceneAA(punchUv);
   }
 
   // Add multi-mip HDR sci-fi bloom + subtle brief blast halation boost on shot impulse.
@@ -285,7 +330,7 @@ void main() {
   }
 
   // Interleaved Gradient Noise micro-dither eliminates 8-bit sky/fog gradient banding cleanly.
-  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  highp float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   col = clamp(col + (ign - 0.5) / 255.0, 0.0, 1.0);
 
   gl_FragColor = vec4(col, 1.0);
@@ -293,8 +338,9 @@ void main() {
 `;
 
 export class PostFX {
-  constructor(gl, initialMode = 'high') {
+  constructor(gl, initialMode = 'high', perf = null) {
     this.gl = gl;
+    this.useMsaa = perf ? !!perf.useFboMsaa : true;
     // Verify HalfFloat render targets are supported (standard in WebGL 2 Safari & Chrome).
     this.supported =
       gl.capabilities.isWebGL2 &&
@@ -346,6 +392,8 @@ export class PostFX {
       tBloom: { value: null },
       uUvScale: { value: new T.Vector2(1, 1) },
       uUvMax: { value: new T.Vector2(1, 1) },
+      uInvRes: { value: new T.Vector2(1 / 1280, 1 / 720) },
+      uFxaa: { value: this.useMsaa ? 0 : 1 },
       uExposure: { value: 1.04 },
       uContrast: { value: 1.06 },
       uShadowLift: { value: 0.014 },
@@ -465,19 +513,35 @@ export class PostFX {
     this.sceneRT = new T.WebGLRenderTarget(w, h, {
       ...opts,
       depthBuffer: true,
-      samples: isLite ? 2 : pr > 1.75 ? 2 : 4,
+      samples: this.useMsaa ? (isLite ? 2 : pr > 1.75 ? 2 : 4) : 0,
     });
+    this.compMat.uniforms.uFxaa.value = this.useMsaa ? 0 : 1;
 
-    // Tiered bloom pyramid: lite = 2-mip (1/4, 1/8 = 4 passes); high = 3-mip (1/2, 1/4, 1/8 = 6 passes).
+    // Smart bloom mip-0 cap preserves exact aspect ratio & soft optical glow while cutting
+    // High bloom fillrate by ~60-75% on high-DPI displays.
     const levels = isLite ? 2 : 3;
-    let bw = isLite ? Math.max(2, w >> 1) : w;
-    let bh = isLite ? Math.max(2, h >> 1) : h;
+    const maxBloomW = isLite ? 420 : 640;
+    let bw = Math.min(maxBloomW, Math.max(2, isLite ? w >> 2 : w >> 1));
+    let bh = Math.max(2, Math.round(bw * (h / w)));
     for (let i = 0; i < levels; i++) {
-      bw = Math.max(2, bw >> 1);
-      bh = Math.max(2, bh >> 1);
       this.downRTs.push(new T.WebGLRenderTarget(bw, bh, opts));
       if (i < levels - 1) this.upRTs.push(new T.WebGLRenderTarget(bw, bh, opts));
+      bw = Math.max(2, bw >> 1);
+      bh = Math.max(2, bh >> 1);
     }
+  }
+
+  warm() {
+    if (!this.supported || !this.enabled || !this.gl?.compile) return;
+    try {
+      this.ensureTargets();
+      const prev = this.quad.material;
+      for (const mat of [this.prefilterMat, this.downMat, this.upMat, this.compMat]) {
+        this.quad.material = mat;
+        this.gl.compile(this.scene, this.camera);
+      }
+      this.quad.material = prev;
+    } catch {}
   }
 
   disposeTargets() {
@@ -565,12 +629,13 @@ export class PostFX {
       passes++;
     }
 
-    // 4) Final sci-fi cinematic color grade + ACES composite directly to screen.
+    // 4) Final sci-fi cinematic color grade + optional inline FXAA + ACES composite directly to screen.
     quad.material = this.compMat;
     this.compMat.uniforms.tScene.value = this.sceneRT.texture;
     this.compMat.uniforms.tBloom.value = low.texture;
     this.compMat.uniforms.uUvScale.value.set(uvSx, uvSy);
     this.compMat.uniforms.uUvMax.value.set(uvMx, uvMy);
+    this.compMat.uniforms.uInvRes.value.set(1 / sw, 1 / sh);
     gl.setRenderTarget(null);
     gl.render(this.scene, this.camera);
     passes++;

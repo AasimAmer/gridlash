@@ -15,6 +15,7 @@ import { scanMaterials } from '../src/effects.js';
 import { Vector4 } from 'three';
 import { createCharacter, createViewWeapon } from '../src/models.js';
 import { Effects } from '../src/effects.js';
+import { detectPlatformPerf } from '../src/platformPerf.js';
 
 function countTris(root) {
   let tris = 0;
@@ -120,4 +121,34 @@ test('Effects tier 0 caps active particle count at 350 and preserves .low compat
   fx.low = false;
   assert.equal(fx.tier, 3);
   assert.equal(fx.low, false);
+});
+
+test('detectPlatformPerf disables FBO MSAA on Android while preserving it on iOS and desktop', () => {
+  const android = detectPlatformPerf(null, {
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36',
+    gpuRenderer: 'Adreno (TM) 740',
+  });
+  assert.equal(android.isAndroid, true);
+  assert.equal(android.isMobile, true);
+  assert.equal(android.isAdreno, true);
+  assert.equal(android.useFboMsaa, false);
+  assert.equal(android.enableThermalHalfSync, true);
+  assert.equal(android.maxAnisotropy, 4);
+
+  const ios = detectPlatformPerf(null, {
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+    gpuRenderer: 'Apple GPU',
+  });
+  assert.equal(ios.isIOS, true);
+  assert.equal(ios.isAppleGpu, true);
+  assert.equal(ios.useFboMsaa, true);
+  assert.equal(ios.enableThermalHalfSync, false);
+
+  const desktop = detectPlatformPerf(null, {
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0 Safari/537.36',
+    navigator: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel', maxTouchPoints: 0 },
+  });
+  assert.equal(desktop.isMobile, false);
+  assert.equal(desktop.useFboMsaa, true);
+  assert.equal(desktop.maxAnisotropy, 8);
 });

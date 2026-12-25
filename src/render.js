@@ -15,6 +15,7 @@ import {
   batchActor,
   batchWeapon,
   buildRemoteWeapon,
+  createTexturedVertexPaint,
   ensureIndexed,
   setActorLOD,
   setActorShaderLite,
@@ -26,6 +27,7 @@ import {
 import { setWeaponMaterialQuality } from './equipment.js';
 import { setGloveMaterialQuality } from './gloves.js';
 import { PostFX } from './postfx.js';
+import { detectPlatformPerf } from './platformPerf.js';
 
 const V = T.Vector3;
 // Zero-allocation scratch vectors shared inside ArenaView.render()!
@@ -90,11 +92,12 @@ function createControlZoneMesh() {
       uTime: { value: 0 },
       uAlert: { value: 0 },
     },
-    vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+    vertexShader: 'varying highp vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
     fragmentShader: `
+      precision mediump float;
       uniform vec3 uColor;
       uniform float uTime, uAlert;
-      varying vec2 vUv;
+      varying highp vec2 vUv;
       void main() {
         float bottom = pow(max(0.0001, 1.0 - vUv.y), 2.1);
         float scan = 0.65 + 0.35 * sin(vUv.y * 28.0 - uTime * 5.0);
@@ -164,6 +167,7 @@ function createSonarMesh() {
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: `
+      precision mediump float;
       uniform float uAlpha, uTime;
       varying vec3 vN, vV, vL;
       void main() {
@@ -287,6 +291,7 @@ function batchMap(group) {
   const bins = new Map();
   const flatPbrBins = new Map();
   const flatGlowBins = new Map();
+  const texturedPbrBins = new Map();
   group.traverse((o) => {
     if (
       o.userData.moving ||
@@ -314,6 +319,20 @@ function batchMap(group) {
       const pKey = `p:${o.castShadow}:${o.receiveShadow}:${o.renderOrder}`;
       if (!flatPbrBins.has(pKey)) flatPbrBins.set(pKey, []);
       flatPbrBins.get(pKey).push(o);
+      return;
+    }
+    if (
+      m.isMeshStandardMaterial &&
+      !m.isShaderMaterial &&
+      !m.transparent &&
+      !m.emissive?.getHex?.() &&
+      !m.map &&
+      m.normalMap &&
+      m.roughnessMap
+    ) {
+      const tKey = `t:${m.normalMap.uuid}:${m.roughnessMap.uuid}:${o.castShadow}:${o.receiveShadow}:${o.renderOrder}`;
+      if (!texturedPbrBins.has(tKey)) texturedPbrBins.set(tKey, []);
+      texturedPbrBins.get(tKey).push(o);
       return;
     }
     const key =
@@ -348,6 +367,10 @@ function batchMap(group) {
     for (const objects of mapBins.values()) {
       if (objects.length < 2) continue;
       const first = objects[0];
+      const mat =
+        typeof targetMat === 'function'
+          ? targetMat(first.material)
+          : targetMat;
       const pieces = objects.map((o) => {
         const g = ensureIndexed(o.geometry.clone());
         g.applyMatrix4(o.matrixWorld);
@@ -357,7 +380,7 @@ function batchMap(group) {
         bakeWeaponVertexData(g, o.material, isGlow);
         return g;
       });
-      const mesh = new T.Mesh(mergeGeometries(pieces, false), targetMat);
+      const mesh = new T.Mesh(mergeGeometries(pieces, false), mat);
       mesh.castShadow = isGlow ? false : first.castShadow;
       mesh.receiveShadow = isGlow ? false : first.receiveShadow;
       mesh.renderOrder = first.renderOrder;
@@ -373,6 +396,11 @@ function batchMap(group) {
   };
   mergeBaked(flatPbrBins, weaponPaint, false);
   mergeBaked(flatGlowBins, weaponGlow, true);
+  mergeBaked(
+    texturedPbrBins,
+    (m) => createTexturedVertexPaint(m.normalMap, m.roughnessMap, m.normalScale),
+    false,
+  );
 }
 
 // Bake a rich cinematic sci-fi sky dome with directional sun Mie halo, sculpted clouds,
@@ -693,6 +721,10 @@ export class ArenaView {
     gl.shadowMap.type = T.PCFShadowMap;
     gl.toneMapping = T.ACESFilmicToneMapping;
     gl.toneMappingExposure = 1.06;
+    this.perf = detectPlatformPerf(gl);
+    this.targetFrameMs = 16.67;
+    this.shadowAccum = 0;
+    this.shadowDirty = true;
     const world = (this.world = new T.Scene()),
       overlay = (this.overlay = new T.Scene());
     this.camera = new T.PerspectiveCamera(80, 1, 0.045, 220);
@@ -747,12 +779,14 @@ export class ArenaView {
     this.effects = new Effects(world);
     this.fillFlash = new T.PointLight(0x41ceff, 0, 2.2);
     overlay.add(this.fillFlash);
-    // Dynamic world muzzle-flash & grenade detonation PointLights!
-    this.worldFlash = new T.PointLight(0x41ceff, 0, 15, 1.8);
-    world.add(this.worldFlash);
-    this.blastLight = new T.PointLight(0x4cf0ff, 0, 26, 1.6);
-    world.add(this.blastLight);
+    // Single shared dynamic world PointLight handles both muzzle flash and grenade detonation
+    // (cuts NUM_POINT_LIGHTS by 1 in every PBR world shader with zero visual loss!).
+    this.fxLight = new T.PointLight(0x41ceff, 0, 26, 1.7);
+    this.worldFlash = this.fxLight;
+    this.blastLight = this.fxLight;
+    world.add(this.fxLight);
     this.blastFlash = 0;
+    this.blastPos = new V();
     // Pooled 3D plasma grenade meshes (zero runtime geometry/material creation!).
     this.grenadeMeshes = Array.from({ length: 6 }, () => {
       const m = createGrenadeMesh();
@@ -788,7 +822,7 @@ export class ArenaView {
     world.add(this.botShadows);
     this.preset = qualityPreset('low');
     this.lastPostPasses = 0;
-    this.postfx = new PostFX(gl, 'off');
+    this.postfx = new PostFX(gl, 'off', this.perf);
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -833,11 +867,9 @@ export class ArenaView {
       this.rim.removeFromParent();
     }
     if (p.vfxTier >= 2) {
-      if (!this.worldFlash.parent) this.world.add(this.worldFlash);
-      if (!this.blastLight.parent) this.world.add(this.blastLight);
+      if (!this.fxLight.parent) this.world.add(this.fxLight);
     } else {
-      this.worldFlash.removeFromParent();
-      this.blastLight.removeFromParent();
+      this.fxLight.removeFromParent();
     }
     const accents = this.map?.group.userData.accentLights;
     if (accents) {
@@ -853,17 +885,26 @@ export class ArenaView {
   level(id, quality = 'low') {
     this.clear();
     const nextPreset = qualityPreset(quality);
+    const effAnisotropy = this.perf?.isMobile
+      ? Math.min(nextPreset.anisotropy, this.perf.maxAnisotropy)
+      : nextPreset.anisotropy;
+    const effShadowSize =
+      this.perf?.isMobile && nextPreset.shadowSize > this.perf.mobileShadowCap
+        ? this.perf.mobileShadowCap
+        : nextPreset.shadowSize;
     const qualityChanged = this.quality !== nextPreset.id;
     const needMapRebuild =
       id !== this.mapId ||
       nextPreset.mapTexSize !== this.mapTexSize ||
       nextPreset.mapDetailMaps !== this.mapDetailMaps ||
-      nextPreset.anisotropy !== this.mapAnisotropy;
+      effAnisotropy !== this.mapAnisotropy;
     const needSkyRebuild = id !== this.mapId || nextPreset.skyW !== this.skyW;
 
     this.quality = nextPreset.id;
     this.preset = nextPreset;
     this.shadowFrame = 0;
+    this.shadowAccum = 1;
+    this.shadowDirty = true;
     this.lastShadowTx = NaN;
     this.lastShadowTz = NaN;
     this.drs = 1;
@@ -873,14 +914,14 @@ export class ArenaView {
     if (qualityChanged) {
       this.effects.tier = nextPreset.vfxTier;
       this.gl.toneMappingExposure = nextPreset.postfx === 'off' ? 1.12 : 1.06;
-      this.gl.shadowMap.enabled = nextPreset.shadowSize > 0;
-      this.gl.shadowMap.autoUpdate = !(nextPreset.shadowUpdateRate > 1);
-      if (nextPreset.shadowSize > 0 && this.sun.shadow.mapSize.x !== nextPreset.shadowSize) {
-        this.sun.shadow.mapSize.set(nextPreset.shadowSize, nextPreset.shadowSize);
+      this.gl.shadowMap.enabled = effShadowSize > 0;
+      this.gl.shadowMap.autoUpdate = false;
+      if (effShadowSize > 0 && this.sun.shadow.mapSize.x !== effShadowSize) {
+        this.sun.shadow.mapSize.set(effShadowSize, effShadowSize);
         this.sun.shadow.map?.dispose();
         this.sun.shadow.map = null;
       }
-      if (nextPreset.shadowSize > 0) this.gl.shadowMap.needsUpdate = true;
+      if (effShadowSize > 0) this.gl.shadowMap.needsUpdate = true;
       this.sun.shadow.radius = nextPreset.shadowRadius;
       const f = nextPreset.shadowFrustum;
       Object.assign(this.sun.shadow.camera, { left: -f, right: f, top: f, bottom: -f });
@@ -900,11 +941,11 @@ export class ArenaView {
       disposeMap(this.map);
       this.mapTexSize = nextPreset.mapTexSize;
       this.mapDetailMaps = nextPreset.mapDetailMaps;
-      this.mapAnisotropy = nextPreset.anisotropy;
+      this.mapAnisotropy = effAnisotropy;
       this.map = buildMap(this.world, id, {
         texSize: nextPreset.mapTexSize,
         useDetailMaps: nextPreset.mapDetailMaps,
-        anisotropy: nextPreset.anisotropy,
+        anisotropy: effAnisotropy,
       });
       this.mapId = id;
       batchMap(this.map.group);
@@ -969,6 +1010,7 @@ export class ArenaView {
     if (!this.gl?.compile) return;
     try {
       const bot = this.unit(0, 'red');
+      const prevLite = !!bot.userData.shaderLite;
       const prev = [
         [bot, bot.visible],
         [this.grenadeMeshes[0], this.grenadeMeshes[0].visible],
@@ -979,12 +1021,19 @@ export class ArenaView {
       ];
       if (this.held?.userData.flash) prev.push([this.held.userData.flash, this.held.userData.flash.visible]);
       for (const [obj] of prev) obj.visible = true;
+      // Pre-compile both active shader variant and armor-lite distance-LOD variant so mid-match
+      // transitions never stall ANGLE/Vulkan pipelines on Android.
       this.gl.compile(this.world, this.camera);
+      if (!this.preset?.botLiteShader) {
+        setActorShaderLite(bot, true);
+        this.gl.compile(this.world, this.camera);
+        setActorShaderLite(bot, prevLite);
+      }
       this.gl.compile(this.overlay, this.handCam);
       for (const [obj, vis] of prev) obj.visible = vis;
       if (this.postfx?.enabled) {
         const prevTargets = this.gl.getRenderTarget();
-        this.postfx.ensureTargets();
+        this.postfx.warm();
         this.gl.setRenderTarget(prevTargets);
       }
     } catch {}
@@ -998,7 +1047,7 @@ export class ArenaView {
     this.shockwave.active = false;
     this.postfx?.setShockwave(0.5, 0.5, 0, 0);
     this.blastFlash = 0;
-    this.blastLight.intensity = 0;
+    this.fxLight.intensity = 0;
     this.effects.clear();
   }
   pulseShockwave(worldPos, strength = 0.85, speed = 1.65) {
@@ -1019,8 +1068,8 @@ export class ArenaView {
   }
   explode(pos) {
     this.effects.explosion(pos);
-    this.blastLight.position.copy(pos);
-    this.blastLight.position.y += 0.45;
+    this.blastPos.copy(pos);
+    this.blastPos.y += 0.45;
     this.blastFlash = 1;
     this.pulseShockwave(pos, 1.0, 1.85);
   }
@@ -1138,26 +1187,28 @@ export class ArenaView {
     if (dt > 0.002 && dt < 0.095) {
       this.frameAvgMs += (dt * 1000 - this.frameAvgMs) * 0.08;
       if (this.postfx?.enabled) {
+        const targetMs = this.targetFrameMs || 16.67;
         this.drsCooldown = Math.max(0, this.drsCooldown - dt);
         if (this.drsCooldown <= 0) {
           const nextDrs =
-            this.frameAvgMs > 23.5
-              ? Math.max(preset.drsMin, this.drs - 0.08)
-              : this.frameAvgMs < 17.5 && this.drs < 1
-                ? Math.min(1, this.drs + 0.08)
+            this.frameAvgMs > targetMs * 1.18
+              ? Math.max(preset.drsMin, this.drs - 0.06)
+              : this.frameAvgMs < targetMs * 0.88 && this.drs < 1
+                ? Math.min(1, this.drs + 0.06)
                 : this.drs;
           if (Math.abs(nextDrs - this.drs) > 0.02) {
             this.drs = nextDrs;
             this.postfx.setRenderScale(this.drs);
-            this.drsCooldown = 1.2;
+            this.drsCooldown = 1.0;
           }
         }
       }
     }
-    // Tightened texel-snapped sun shadow frustum follows the player smoothly (with staggered updates on Balanced!).
-    if (preset.shadowSize > 0) {
+    // Time-paced texel-snapped sun shadow frustum (60 Hz max on High, 30 Hz on Balanced — never 120Hz redraws!).
+    const activeShadowSize = this.gl.shadowMap.enabled ? this.sun.shadow.mapSize.x : 0;
+    if (activeShadowSize > 0) {
       const theme = ARENA_THEMES[this.mapId] || ARENA_THEMES.grid;
-      const texel = (preset.shadowFrustum * 2) / preset.shadowSize;
+      const texel = (preset.shadowFrustum * 2) / activeShadowSize;
       const tx = Math.round(this.camera.position.x / texel) * texel;
       const tz = Math.round(this.camera.position.z / texel) * texel;
       const moved = tx !== this.lastShadowTx || tz !== this.lastShadowTz;
@@ -1168,13 +1219,15 @@ export class ArenaView {
         _w6.set(...theme.sunPos).normalize().multiplyScalar(52);
         this.sun.position.set(tx + _w6.x, _w6.y, tz + _w6.z);
         this.sun.target.updateMatrixWorld();
+        this.shadowDirty = true;
       }
-      if (!this.gl.shadowMap.autoUpdate) {
-        this.shadowFrame = (this.shadowFrame || 0) + 1;
-        if (moved || this.shadowFrame >= (preset.shadowUpdateRate || 2)) {
-          this.shadowFrame = 0;
-          this.gl.shadowMap.needsUpdate = true;
-        }
+      this.shadowAccum = (this.shadowAccum || 0) + dt;
+      const minInterval = preset.shadowUpdateRate > 1 ? 1 / 30 : 1 / 60;
+      const hasActor = actors.length > 0;
+      if (this.shadowAccum >= minInterval && (this.shadowDirty || hasActor)) {
+        this.shadowAccum = 0;
+        this.shadowDirty = false;
+        this.gl.shadowMap.needsUpdate = true;
       }
     }
     this.sound?.listen?.(this.camera, this.map, this.mapId);
@@ -1199,6 +1252,12 @@ export class ArenaView {
         const curLow = !!model.userData.usingLod1;
         const thresh = curLow ? lodDist - 2 : lodDist + 2;
         setActorLOD(model, distSq > thresh * thresh);
+      }
+      // On High/Balanced, switch distant bots (>18m, <45px tall) to lite shader with 2m hysteresis.
+      if (!preset.botLiteShader) {
+        const curLite = !!model.userData.shaderLite;
+        const sThresh = curLite ? 16 : 18;
+        setActorShaderLite(model, distSq > sThresh * sThresh);
       }
       const step = animateCharacter(model, a, dt, a.airborne ? null : supportingRamp(this.map, a.pos));
       this.effects.dissolve(model, a, age, dt);
@@ -1299,8 +1358,7 @@ export class ArenaView {
     }
     if (this.blastFlash > 0) {
       this.blastFlash = Math.max(0, this.blastFlash - dt * 2.6);
-      this.blastLight.intensity = 28 * this.blastFlash * this.blastFlash;
-    } else this.blastLight.intensity = 0;
+    }
 
     // Contested OVERCHARGE CORE 3D world beacon.
     const coreState = worldFx?.powerCore;
@@ -1356,7 +1414,7 @@ export class ArenaView {
 
     this.poseEquipment(animation, hideHands);
     this.fillFlash.intensity = 0;
-    this.worldFlash.intensity = 0;
+    this.fxLight.intensity = 0;
     let shotPulse = 0;
     if (!this.handsHidden && this.held) {
       this.held.updateMatrixWorld(true);
@@ -1456,9 +1514,13 @@ export class ArenaView {
         this.fillFlash.intensity = Math.max(this.fillFlash.intensity, 2.05 * heavyGun * decay);
         this.fillFlash.color.setHex(flashColor);
 
-        worldMuzzle(this.worldFlash.position);
-        this.worldFlash.intensity = 9.2 * heavyGun * decay;
-        this.worldFlash.color.setHex(flashColor);
+        if (this.blastFlash <= 0.15) {
+          worldMuzzle(this.fxLight.position);
+          this.fxLight.intensity = 9.2 * heavyGun * decay;
+          this.fxLight.distance = 15;
+          this.fxLight.decay = 1.8;
+          this.fxLight.color.setHex(flashColor);
+        }
         shotPulse = Math.pow(1 - shotAge / 0.125, 1.8) * heavyGun;
       }
 
@@ -1505,6 +1567,13 @@ export class ArenaView {
         f.pos.y *= scale;
         f.pos.applyQuaternion(this.camera.quaternion).add(this.camera.position);
       }
+    }
+    if (this.blastFlash > 0.15 || (this.blastFlash > 0 && this.fxLight.intensity <= 0)) {
+      this.fxLight.position.copy(this.blastPos);
+      this.fxLight.color.setHex(0x4cf0ff);
+      this.fxLight.distance = 26;
+      this.fxLight.decay = 1.6;
+      this.fxLight.intensity = 28 * this.blastFlash * this.blastFlash;
     }
     this.postfx?.setShotPulse((animation?.scope ?? 0) > 0.5 ? 0 : shotPulse + this.blastFlash * 0.85);
     const hp = animation?.health ?? 100;

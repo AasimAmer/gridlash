@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export const MAPS = [
   {
@@ -1697,6 +1698,26 @@ export function buildMap(scene, id = 'grid', opts = {}) {
     center.position.set(0, 5.7, 1.8);
     group.userData.pulseLights = [{ light: center, base: 10, amp: 1.8, freq: 2.1 }];
     // Distant patrolling futuristic aerospace shuttles gliding smoothly outside the Grid skyline!
+    const droneMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.08 });
+    allMaterials.push(droneMat);
+    const hullGeo = new THREE.BoxGeometry(1.1, 0.36, 3.4);
+    const wingGeo = new THREE.BoxGeometry(3.8, 0.14, 1.15);
+    wingGeo.translate(0, 0, 0.2);
+    const paintGeoColor = (geo, mat) => {
+      const c = geo.attributes.position.count;
+      const arr = new Float32Array(c * 3);
+      for (let i = 0; i < c; i++) {
+        arr[i * 3] = mat.color.r;
+        arr[i * 3 + 1] = mat.color.g;
+        arr[i * 3 + 2] = mat.color.b;
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+      return geo;
+    };
+    const droneBodyGeo = mergeGeometries([paintGeoColor(hullGeo, backdropDark), paintGeoColor(wingGeo, backdrop)], false);
+    hullGeo.dispose();
+    wingGeo.dispose();
+    const thrusterGeo = new THREE.BoxGeometry(0.82, 0.18, 0.24);
     const drones = [];
     for (const cfg of [
       { radius: 52, height: 26, speed: 0.14, phase: 0.6, dir: 1 },
@@ -1705,15 +1726,12 @@ export function buildMap(scene, id = 'grid', opts = {}) {
     ]) {
       const craft = new THREE.Group();
       craft.userData.moving = true;
-      const hull = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.36, 3.4), backdropDark);
-      hull.userData.moving = true;
-      const wing = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.14, 1.15), backdrop);
-      wing.position.z = 0.2;
-      wing.userData.moving = true;
-      const thruster = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.18, 0.24), cyan);
+      const bodyMesh = new THREE.Mesh(droneBodyGeo, droneMat);
+      bodyMesh.userData.moving = true;
+      const thruster = new THREE.Mesh(thrusterGeo, cyan);
       thruster.position.z = 1.75;
       thruster.userData.moving = true;
-      craft.add(hull, wing, thruster);
+      craft.add(bodyMesh, thruster);
       group.add(craft);
       drones.push({ mesh: craft, ...cfg });
     }

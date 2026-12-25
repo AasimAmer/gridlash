@@ -45,17 +45,32 @@ function set(param, value, now, first) {
 
 const MAX_VOICES = 14;
 const MAX_HRTF = 4;
-const WARM_KEYS = [
-  'shot/rifle',
-  'shot/shotgun',
-  'shot/railgun',
-  'shot/bot',
-  'grenade/boom',
-  'impact/wall',
-  'impact/metal',
-  'hit',
-  'head',
-  'kill',
+const WARM_ENTRIES = [
+  ['shot/rifle', 4],
+  ['shot/pistol', 4],
+  ['shot/shotgun', 4],
+  ['shot/railgun', 4],
+  ['shot/marksman', 4],
+  ['shot/sniper', 4],
+  ['shot/bot', 4],
+  ['grenade/boom', 2],
+  ['impact/wall', 4],
+  ['impact/metal', 4],
+  ['step/ground/local', 4],
+  ['step/metal/local', 4],
+  ['step/ground/remote', 4],
+  ['step/metal/remote', 4],
+  ['casing/ground/light', 4],
+  ['casing/metal/light', 4],
+  ['casing/ground/heavy', 4],
+  ['casing/metal/heavy', 4],
+  ['hit', 3],
+  ['head', 3],
+  ['kill', 1],
+  ['hurt', 3],
+  ['slide', 2],
+  ['jump', 2],
+  ['land', 3],
 ];
 
 export class GameAudio {
@@ -70,7 +85,9 @@ export class GameAudio {
     this.active = new Set();
     this.hrtfCount = 0;
     this.lastImpactAt = 0;
+    this.nextListenAt = 0;
     this.warmed = false;
+    this.vecPool = [];
     this.contacts = new WeakMap();
     this.eye = new Vector3();
     this.inverse = new Quaternion();
@@ -105,21 +122,30 @@ export class GameAudio {
   warmCombat() {
     if (this.warmed || typeof window === 'undefined' || !this.context) return;
     this.warmed = true;
+    const queue = [];
+    for (const [key, variants] of WARM_ENTRIES) {
+      for (let v = 0; v < variants; v++) queue.push([key, v]);
+    }
     let i = 0;
+    const schedule = (fn) => {
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 250 });
+      else setTimeout(fn, 28);
+    };
     const step = () => {
-      if (!this.context || this.context.state === 'closed' || i >= WARM_KEYS.length) return;
-      const key = WARM_KEYS[i++];
-      if (!this.samples.has(key + ':0')) {
+      if (!this.context || this.context.state === 'closed' || i >= queue.length) return;
+      const [key, v] = queue[i++];
+      const id = key + ':' + v;
+      if (!this.samples.has(id)) {
         try {
-          const samples = synthesize(key, 0);
+          const samples = synthesize(key, v);
           const buf = this.context.createBuffer(1, samples.length, RATE);
           buf.getChannelData(0).set(samples);
-          this.samples.set(key + ':0', buf);
+          this.samples.set(id, buf);
         } catch {}
       }
-      if (i < WARM_KEYS.length) setTimeout(step, 35);
+      if (i < queue.length) schedule(step);
     };
-    setTimeout(step, 60);
+    schedule(step);
   }
   setup() {
     const c = this.context;
@@ -163,6 +189,11 @@ export class GameAudio {
     this.inverse.copy(camera.quaternion).invert();
     this.colliders = arena?.colliders ?? [];
     this.roomLevel = map === 'relay' ? 1.25 : map === 'foundry' ? 1.08 : map === 'citadel' ? 1.18 : 0.86;
+    if (!this.active.size || !this.context) return;
+    // Throttle spatial voice updates to 30 Hz (prevents 120Hz WebAudio setTargetAtTime churn).
+    const now = this.context.currentTime;
+    if (now < this.nextListenAt) return;
+    this.nextListenAt = now + 0.033;
     for (const v of this.active) if (v.position) this.locate(v, false);
   }
   locate(v, first) {
@@ -242,7 +273,8 @@ export class GameAudio {
         filter.connect(p);
         output = p;
       }
-      Object.assign(voice, { position: position.clone(), range, level, pan: p, filter });
+      const pooledPos = this.vecPool.length ? this.vecPool.pop().copy(position) : position.clone();
+      Object.assign(voice, { position: pooledPos, range, level, pan: p, filter });
       this.locate(voice, true);
     } else if (pan && c.createStereoPanner) {
       output = c.createStereoPanner();
@@ -260,6 +292,10 @@ export class GameAudio {
     }
     this.active.add(voice);
     source.onended = () => {
+      if (voice.position) {
+        if (this.vecPool.length < 24) this.vecPool.push(voice.position);
+        voice.position = null;
+      }
       if (voice.isHrtf) this.hrtfCount = Math.max(0, this.hrtfCount - 1);
       this.active.delete(voice);
       source.disconnect();

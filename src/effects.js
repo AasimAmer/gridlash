@@ -43,15 +43,16 @@ export function muzzleFlash(id) {
       uMode: { value: id === 'shotgun' ? 1.0 : id === 'railgun' ? 2.0 : 0.0 },
     },
     vertexShader: `
-      varying vec2 q;
+      varying highp vec2 q;
       void main(){
         q = uv * 2.0 - 1.0;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: `
+      precision mediump float;
       uniform vec3 tint;
       uniform float uMode;
-      varying vec2 q;
+      varying highp vec2 q;
       void main(){
         float r = max(0.0001, length(q));
         float a = atan(q.y, q.x);
@@ -100,14 +101,15 @@ export function muzzleFlash(id) {
     toneMapped: false,
     uniforms: { tint: { value: col } },
     vertexShader: `
-      varying vec2 vUv;
+      varying highp vec2 vUv;
       void main(){
         vUv = uv;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: `
+      precision mediump float;
       uniform vec3 tint;
-      varying vec2 vUv;
+      varying highp vec2 vUv;
       void main(){
         float z = vUv.y;
         float halfW = mix(0.46, 0.03, pow(z, 0.65));
@@ -289,16 +291,17 @@ function layer() {
     toneMapped: false,
     vertexShader: `
       attribute vec4 rgba; attribute float kind;
-      varying vec4 shade; varying float style; varying vec2 q;
-      varying float vLaserY; varying float vLaserW;
+      varying vec4 shade; varying float style; varying highp vec2 q;
+      varying highp float vLaserY; varying highp float vLaserW;
       void main(){
         shade=rgba; style=kind; q=uv;
         vLaserY=uv.y; vLaserW=max(abs(uv.y), 0.0001);
         gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
       }`,
     fragmentShader: `
-      varying vec4 shade; varying float style; varying vec2 q;
-      varying float vLaserY; varying float vLaserW;
+      precision mediump float;
+      varying vec4 shade; varying float style; varying highp vec2 q;
+      varying highp float vLaserY; varying highp float vLaserW;
       void main(){
         float r = length(q), alpha = 1.0, hot = 0.0, hdrGain = 1.0;
         vec3 baseCol = shade.rgb;
