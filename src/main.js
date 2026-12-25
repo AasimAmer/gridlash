@@ -27,13 +27,15 @@ import {
 
 function detectDefaultQuality(touchEnabled) {
   const cores = navigator.hardwareConcurrency || 4;
-  const mem = navigator.deviceMemory || 4;
+  const mem = navigator.deviceMemory;
+  const dpr = window.devicePixelRatio || 1;
   if (touchEnabled) {
-    if (cores <= 4 || mem <= 3) return 'ultralow';
-    if (cores <= 6 || mem <= 4) return 'low';
+    if (cores <= 2 || (mem != null && mem <= 2)) return 'ultralow';
+    if (cores <= 4 && (mem != null && mem <= 3)) return 'low';
+    if (cores >= 6 || dpr >= 2.5) return 'high';
     return 'medium';
   }
-  if (cores <= 4 && mem <= 4) return 'medium';
+  if (cores <= 4 && mem != null && mem <= 4) return 'medium';
   return 'high';
 }
 import { MAPS } from './maps.js';
@@ -1150,7 +1152,9 @@ function roomSetup(join = false, code = '', lan = false) {
       preview();
     } catch {
       if (!input.isConnected) return;
-      $('challenge-tip').textContent = 'Paste directly into the field using Ctrl+V or ⌘V.';
+      $('challenge-tip').textContent = game.touch.enabled
+        ? 'Long-press the box and tap Paste.'
+        : 'Paste directly into the field using Ctrl+V or ⌘V.';
     }
     input.focus();
   };

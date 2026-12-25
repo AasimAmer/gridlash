@@ -152,6 +152,11 @@
   display: flex;
   flex-direction: column;
   gap: clamp(8px, 1.4vh, 14px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 
 /* Host + Intel/Join Two-Column Command Grid */
@@ -1125,7 +1130,9 @@
     display: none;
   }
   .mode-picks span {
-    height: 38px;
+    min-height: 36px;
+    height: auto;
+    padding: 3px;
   }
   .multiplayer-panel .mode-picks small {
     display: none;
@@ -1154,6 +1161,125 @@
   .player-row {
     height: 28px;
     font-size: 12px;
+  }
+}
+
+/* Mobile Landscape (e.g. 880x412, 844x390, 667x375) with PeerJS tabs & peer-note */
+@media (max-height: 520px) {
+  .multiplayer-panel.modal {
+    padding: 6px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+    gap: 6px;
+  }
+  .mp-header {
+    padding-bottom: 4px;
+    gap: 10px;
+  }
+  .mp-back {
+    padding: 6px 10px;
+    font-size: 10.5px;
+  }
+  .mp-fs {
+    width: 30px;
+    height: 30px;
+  }
+  .multiplayer-panel h2 {
+    font-size: 20px;
+  }
+  .multiplayer-panel .eyebrow {
+    font-size: 9px;
+    margin-bottom: 1px;
+  }
+  .mp-body {
+    gap: 6px;
+  }
+  .transports {
+    gap: 6px;
+    flex: none;
+  }
+  .transports button {
+    padding: 5px 10px;
+    font-size: 13px;
+  }
+  .duel-entry {
+    flex: none;
+    gap: 10px;
+    align-items: stretch;
+  }
+  .mp-brief {
+    display: none;
+  }
+  .host-console,
+  #join-form {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+  #join-form {
+    flex: 1;
+    justify-content: flex-start;
+  }
+  .side-head h3 {
+    font-size: 16px;
+  }
+  .multiplayer-panel :is(legend, small, .code-label label) {
+    font-size: 8.5px;
+  }
+  .format-picks,
+  .mode-picks,
+  .size-picks {
+    margin-top: 3px;
+    gap: 4px;
+  }
+  .format-picks span {
+    height: 28px;
+    padding: 0 8px;
+    gap: 6px;
+  }
+  .format-picks b {
+    font-size: 12.5px;
+  }
+  .mode-picks span {
+    min-height: 34px;
+    padding: 3px 2px;
+    gap: 2px;
+  }
+  .mode-picks span svg {
+    width: 13px;
+    height: 13px;
+  }
+  .mode-picks b {
+    font-size: 10.5px;
+  }
+  #setup-map {
+    height: 38px;
+    font-size: 17px;
+    padding: 0 10px;
+  }
+  #setup-map b {
+    padding: 5px 8px;
+    font-size: 9px;
+  }
+  .size-picks span {
+    height: 26px;
+    font-size: 14px;
+  }
+  #join-form #code {
+    height: 38px;
+    font-size: 18px;
+  }
+  #challenge-tip {
+    font-size: 10.5px;
+    line-height: 1.25;
+  }
+  .multiplayer-panel .primary-button {
+    height: 34px;
+    font-size: 16px;
+    padding: 0 12px;
+  }
+  .peer-note {
+    flex: none;
+    font-size: 10px;
+    line-height: 1.25;
+    padding-bottom: 2px;
   }
 }
 

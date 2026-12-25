@@ -1162,14 +1162,135 @@ img[data-art='elimination'] {
     padding: 12px 8px;
   }
 }
-@media (max-height: 440px) and (orientation: landscape) {
-  .menu main {
-    top: 48%;
-    width: min(54em, 46vw);
+@media (max-height: 520px) and (orientation: landscape) {
+  .menu::before {
+    inset: 8px;
   }
-  .menu h1 {
-    margin-bottom: 2em;
-    width: 72%;
+  .menu nav {
+    top: max(10px, env(safe-area-inset-top));
+    right: max(14px, env(safe-area-inset-right));
+    gap: 6px;
+  }
+  .menu nav button {
+    height: 34px;
+    padding: 0 12px;
+    font-size: 11px;
+  }
+  .menu nav button:nth-last-child(-n + 3) {
+    width: 34px;
+    padding: 0;
+  }
+  #menu main {
+    top: max(12px, env(safe-area-inset-top));
+    bottom: 48px;
+    left: max(18px, env(safe-area-inset-left), 3.4vw);
+    transform: none;
+    width: min(390px, 46vw);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  #menu .lobby-tag {
+    align-self: flex-start;
+    margin-bottom: 6px;
+    padding: 3px 9px;
+    font-size: 9px;
+    white-space: nowrap;
+  }
+  #menu h1 {
+    width: 68%;
+    margin: 0 0 10px;
+  }
+  #menu .destination {
+    margin-bottom: 8px;
+  }
+  #menu .destination-label {
+    font-size: 10px;
+    margin-bottom: 3px;
+  }
+  #menu .banner {
+    height: 52px;
+    padding: 0 12px 0 14px;
+  }
+  #menu .banner-copy {
+    gap: 2px;
+  }
+  #menu .banner-copy strong {
+    font-size: 20px;
+  }
+  #menu .banner-copy small {
+    font-size: 10.5px;
+  }
+  #menu #quick-options {
+    gap: 6px;
+  }
+  #menu [data-option] {
+    height: 38px;
+    padding: 0 10px;
+    gap: 8px;
+  }
+  #menu [data-option] span {
+    font-size: 13px;
+  }
+  #menu [data-option] small {
+    font-size: 8.5px;
+  }
+  #menu [data-option] img {
+    width: 28px;
+    height: 22px;
+  }
+  #menu .play-actions {
+    margin-top: 8px;
+    gap: 8px;
+  }
+  #menu #deploy,
+  #menu #multiplayer {
+    height: 44px;
+    margin-top: 0;
+  }
+  #menu #deploy {
+    padding: 0 14px;
+  }
+  #menu #deploy span {
+    font-size: 20px;
+  }
+  #menu #deploy svg {
+    width: 20px;
+    height: 20px;
+  }
+  #menu #multiplayer {
+    padding: 0 12px;
+    gap: 8px;
+  }
+  #menu #multiplayer strong {
+    font-size: 17px;
+  }
+  #menu #multiplayer small {
+    font-size: 9px;
+  }
+  #menu #multiplayer svg:first-child {
+    width: 18px;
+    height: 18px;
+  }
+  #menu #multiplayer svg:last-child {
+    width: 14px;
+    height: 14px;
+  }
+  #menu footer {
+    bottom: max(6px, env(safe-area-inset-bottom));
+    left: max(18px, env(safe-area-inset-left), 3.4vw);
+    padding: 4px 10px;
+    gap: 10px;
+    font-size: 9.5px;
+  }
+  #menu footer button {
+    font-size: 10px;
+    min-height: 26px;
+  }
+  #menu #profile {
+    bottom: max(6px, env(safe-area-inset-bottom));
+    right: max(14px, env(safe-area-inset-right));
+    padding: 5px 10px;
   }
   .launch [data-option],
   #other-tab {

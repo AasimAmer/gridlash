@@ -455,7 +455,7 @@ export class PostFX {
     this.sceneRT = new T.WebGLRenderTarget(w, h, {
       ...opts,
       depthBuffer: true,
-      samples: isLite ? 0 : pr > 1.25 ? 2 : 4,
+      samples: isLite ? 2 : pr > 1.75 ? 2 : 4,
     });
 
     // Tiered bloom pyramid: lite = 2-mip (1/4, 1/8 = 4 passes); high = 3-mip (1/2, 1/4, 1/8 = 6 passes).

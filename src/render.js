@@ -752,6 +752,7 @@ export class ArenaView {
       cam.updateProjectionMatrix();
     }
     this.postfx?.ensureTargets();
+    this.drsCooldown = Math.max(this.drsCooldown || 0, 1.5);
   }
   applyLightingForPreset(id) {
     const p = this.preset || qualityPreset(this.quality);
@@ -805,9 +806,11 @@ export class ArenaView {
 
     this.quality = nextPreset.id;
     this.preset = nextPreset;
+    this.drs = 1;
+    this.frameAvgMs = 16.6;
+    this.drsCooldown = 2.5;
+    this.postfx?.setRenderScale(1);
     if (qualityChanged) {
-      this.drs = 1;
-      this.drsCooldown = 0;
       this.effects.tier = nextPreset.vfxTier;
       this.gl.shadowMap.enabled = nextPreset.shadowSize > 0;
       if (nextPreset.shadowSize > 0 && this.sun.shadow.mapSize.x !== nextPreset.shadowSize) {
@@ -1062,9 +1065,9 @@ export class ArenaView {
       this.drsCooldown = Math.max(0, this.drsCooldown - dt);
       if (this.drsCooldown <= 0) {
         const nextDrs =
-          this.frameAvgMs > 20.5
+          this.frameAvgMs > 22.5
             ? Math.max(preset.drsMin, this.drs - 0.08)
-            : this.frameAvgMs < 13.5 && this.drs < 1
+            : this.frameAvgMs < 17.8 && this.drs < 1
               ? Math.min(1, this.drs + 0.08)
               : this.drs;
         if (Math.abs(nextDrs - this.drs) > 0.02) {
