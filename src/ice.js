@@ -22,7 +22,9 @@ export function getIceServers(forLan = false) {
   const extra = extraIceServers();
   if (forLan) {
     if (globalThis.navigator?.onLine === false) return [];
-    return [STUN_SERVERS[0], STUN_SERVERS[3], ...extra];
+    // Use a single fast STUN server for Direct LAN so Symmetric NAT doesn't emit
+    // multiple duplicate-IP ports that crowd out LAN/mDNS candidates.
+    return [STUN_SERVERS[0], ...extra];
   }
   return [...STUN_SERVERS, ...extra];
 }

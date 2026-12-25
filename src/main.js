@@ -1408,21 +1408,23 @@ function lobby() {
     $('copy-id').onclick = pairPlayer;
   }
   $('leave').onclick = home;
-  $('room-status').textContent = !valid
-    ? r.ffa
-      ? net.socket.lan
-        ? 'Pair an opponent to start Free For All.'
-        : 'Invite at least one opponent to start.'
-      : r.players.length > 1
-        ? 'Switch sides to fill both teams.'
-        : net.socket.lan
-          ? 'Pair an opponent to start.'
-          : 'Invite an opponent to start.'
-    : isHost
+  const relayTag = net.peer && !net.socket?.lan && net.transport === 'relay' ? ' · Cloud relay' : '';
+  $('room-status').textContent =
+    (!valid
       ? r.ffa
-        ? 'Ready to start Free For All.'
-        : 'Both teams are ready.'
-      : 'Waiting for the host to start.';
+        ? net.socket.lan
+          ? 'Pair an opponent to start Free For All.'
+          : 'Invite at least one opponent to start.'
+        : r.players.length > 1
+          ? 'Switch sides to fill both teams.'
+          : net.socket.lan
+            ? 'Pair an opponent to start.'
+            : 'Invite an opponent to start.'
+      : isHost
+        ? r.ffa
+          ? 'Ready to start Free For All.'
+          : 'Both teams are ready.'
+        : 'Waiting for the host to start.') + relayTag;
   if (isHost) {
     $('room-browse').onclick = () => browse('map', true);
     $('start-room').disabled = !valid;

@@ -2,8 +2,8 @@ import { getIceServers } from './ice.js';
 
 // Compact manual WebRTC pairing (GL2-...).
 // Packs only the essential DataChannel SDP fields (room code, ufrag, pwd,
-// 32-byte SHA-256 DTLS fingerprint, and up to 4 deduplicated UDP candidates)
-// into a short base64url code (~115–160 chars) instead of raw SDP (~960–1,600 chars).
+// 32-byte SHA-256 DTLS fingerprint, and up to 6 deduplicated UDP candidates)
+// into a short base64url code (~115–205 chars) instead of raw SDP (~960–1,600 chars).
 const SETUP_TO_CODE = { actpass: 0, active: 1, passive: 2 };
 const CODE_TO_SETUP = ['actpass', 'active', 'passive'];
 const TYPE_TO_CODE = { host: 0, srflx: 1, relay: 2 };
@@ -103,16 +103,16 @@ function candidateRank(c) {
   const v4 = parseIpv4(c.addr);
   if (v4) {
     if (c.typ === 'host') return 1;
-    if (c.typ === 'srflx') return 2;
+    if (c.typ === 'srflx') return 4;
     return 5;
   }
+  if (UUID_LOCAL_RE.test(c.addr) && c.typ === 'host') return 2;
   const v6 = parseIpv6(c.addr);
   if (v6) {
     if (isLinkLocalOrLoopbackV6(v6)) return 9;
     if (c.typ === 'srflx' || c.typ === 'host') return 3;
     return 5;
   }
-  if (UUID_LOCAL_RE.test(c.addr) && c.typ === 'host') return 4;
   return 6;
 }
 
@@ -138,15 +138,28 @@ function selectCandidates(sdp) {
     list.push(entry);
   }
   list.sort((a, b) => a.rank - b.rank || b.prio - a.prio);
-  // Deduplicate addr:port across types (keep highest-ranked entry).
+  // Deduplicate addr:port across types, keep up to 3 .local host interfaces,
+  // and keep at most 1 srflx candidate per unique IPv4 address so Symmetric NAT
+  // mapped ports never crowd out LAN/.local/IPv6 candidates.
   const out = [];
   const addrPort = new Set();
+  const srflxV4 = new Set();
+  let localCount = 0;
   for (const c of list) {
-    const ap = `${c.addr.toLowerCase()}:${c.port}`;
+    const lower = c.addr.toLowerCase();
+    const ap = `${lower}:${c.port}`;
     if (addrPort.has(ap)) continue;
+    if (c.typ === 'host' && UUID_LOCAL_RE.test(c.addr)) {
+      if (localCount >= 3) continue;
+      localCount++;
+    }
+    if (c.typ === 'srflx' && parseIpv4(c.addr)) {
+      if (srflxV4.has(lower)) continue;
+      srflxV4.add(lower);
+    }
     addrPort.add(ap);
     out.push(c);
-    if (out.length >= 4) break;
+    if (out.length >= 6) break;
   }
   return out;
 }
@@ -347,13 +360,13 @@ export function unpackCode(text, type) {
     'c=IN IP4 0.0.0.0',
     `a=ice-ufrag:${ufrag}`,
     `a=ice-pwd:${pwd}`,
-    'a=ice-options:trickle',
     `a=fingerprint:sha-256 ${fingerprint}`,
     `a=setup:${setup}`,
     'a=mid:0',
     'a=sctp-port:5000',
     'a=max-message-size:262144',
     ...candLines,
+    'a=end-of-candidates',
     '',
   ];
   return { code: code.toUpperCase(), sdp: lines.join('\r\n'), type };
@@ -378,7 +391,7 @@ async function describe(pc, code, description, type, online) {
         pc.onicecandidate = null;
         resolve();
       };
-      const hardTimer = setTimeout(done, online ? 2500 : 1800);
+      const hardTimer = setTimeout(done, online ? 3000 : 2000);
       pc.onicegatheringstatechange = () => {
         if (pc.iceGatheringState === 'complete') done();
       };
@@ -388,7 +401,7 @@ async function describe(pc, code, description, type, online) {
         if (cand.includes(' typ host')) sawHost = true;
         if (cand.includes(' typ srflx')) sawSrflx = true;
         if (online && sawHost && sawSrflx && !graceTimer) {
-          graceTimer = setTimeout(done, 550);
+          graceTimer = setTimeout(done, 650);
         }
       };
     });
@@ -405,11 +418,18 @@ async function describe(pc, code, description, type, online) {
 export function directLink() {
   const iceServers = getIceServers(true);
   const online = iceServers.length > 0;
-  const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: online ? 2 : 0 });
+  // CRITICAL: iceCandidatePoolSize: 0 avoids Chromium's component-0 / mismatched-ufrag bug vs WebKit.
+  const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 0 });
   const events = new EventTarget();
   let channel,
     fastChannel,
     closed = false;
+  function decodeData(data) {
+    if (typeof data === 'string') return data;
+    if (data instanceof ArrayBuffer) return textDec.decode(new Uint8Array(data));
+    if (ArrayBuffer.isView(data)) return textDec.decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+    return data;
+  }
   function close() {
     if (closed) return;
     closed = true;
@@ -423,6 +443,7 @@ export function directLink() {
       dc.close();
       return;
     }
+    dc.binaryType = 'arraybuffer';
     if (dc.label === 'gridlash-v1-fast') {
       if (fastChannel) {
         dc.close();
@@ -432,7 +453,7 @@ export function directLink() {
       dc.onclose = dc.onerror = () => {
         if (fastChannel === dc) fastChannel = null;
       };
-      dc.onmessage = (e) => events.dispatchEvent(new CustomEvent('data', { detail: e.data }));
+      dc.onmessage = (e) => events.dispatchEvent(new CustomEvent('data', { detail: decodeData(e.data) }));
       return;
     }
     if (channel || dc.label !== 'gridlash-v1') {
@@ -442,7 +463,7 @@ export function directLink() {
     channel = dc;
     dc.onopen = () => events.dispatchEvent(new Event('open'));
     dc.onclose = dc.onerror = close;
-    dc.onmessage = (e) => events.dispatchEvent(new CustomEvent('data', { detail: e.data }));
+    dc.onmessage = (e) => events.dispatchEvent(new CustomEvent('data', { detail: decodeData(e.data) }));
   }
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'failed') {

@@ -1,9 +1,11 @@
 import { createRoomEngine } from './roomEngine.js';
 import { directLink } from './direct.js';
 import { getIceServers } from './ice.js';
+import { connectGuestRelay, openHostRelay } from './relay.js';
 import { MP_MODE_IDS, WEAPON_IDS, mpModeById } from './config.js';
 
 const prefix = 'gridlash-v1-';
+const textDec = new TextDecoder();
 const hex = (n) =>
   Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, '0'))
     .join('')
@@ -37,6 +39,51 @@ const fields =
   );
 const rounded = (n) => (typeof n === 'number' && !Number.isInteger(n) ? Math.round(n * 1000) / 1000 : n);
 
+function decodePayload(raw) {
+  if (typeof raw === 'string') return raw;
+  if (raw instanceof ArrayBuffer) return textDec.decode(new Uint8Array(raw));
+  if (ArrayBuffer.isView(raw)) return textDec.decode(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
+  return null;
+}
+
+// Guard PeerJS RTCPeerConnection instances against:
+// 1. Early addIceCandidate calls before setRemoteDescription resolves (PeerJS 1.5.5 race).
+// 2. Malformed component-0 candidates emitted by Chromium when pre-pooled.
+// 3. Individual incompatible candidate rejections aborting the whole connection.
+function patchPeerConnection(pc) {
+  if (!pc || pc.__glPatched) return;
+  pc.__glPatched = true;
+  const origAdd = typeof pc.addIceCandidate === 'function' ? pc.addIceCandidate.bind(pc) : null;
+  const origSetRemote =
+    typeof pc.setRemoteDescription === 'function' ? pc.setRemoteDescription.bind(pc) : null;
+  if (!origAdd || !origSetRemote) return;
+
+  const queue = [];
+  const flush = () => {
+    while (queue.length) {
+      const cand = queue.shift();
+      origAdd(cand).catch(() => {});
+    }
+  };
+
+  pc.addIceCandidate = (cand) => {
+    if (cand && typeof cand.candidate === 'string' && cand.candidate.length) {
+      if (/^candidate:\S+\s+0\s+/i.test(cand.candidate)) return Promise.resolve();
+    }
+    if (!pc.remoteDescription) {
+      if (cand) queue.push(cand);
+      return Promise.resolve();
+    }
+    return origAdd(cand).catch(() => {});
+  };
+
+  pc.setRemoteDescription = async (desc) => {
+    const res = await origSetRemote(desc);
+    flush();
+    return res;
+  };
+}
+
 // Full inventories are useful at spawn. For 30 Hz updates only the local
 // inventory is needed, and repeated keys are expensive on a host uplink.
 function encode(type, detail, id) {
@@ -51,6 +98,18 @@ function encode(type, detail, id) {
   }
   return JSON.stringify({ type, detail });
 }
+
+function buildRelaySnapshotPacket(bucket) {
+  const out = {
+    ...bucket.base,
+    players: bucket.players,
+    stationWait: bucket.stationWait,
+    inventories: bucket.inventories,
+  };
+  if (bucket.hasChains) out.chains = bucket.chains;
+  return JSON.stringify({ type: 'snapshot', detail: out });
+}
+
 function validateRoom(room, code, expectedId) {
   if (
     room.code !== code ||
@@ -83,17 +142,29 @@ function validateRoom(room, code, expectedId) {
       throw Error();
   }
 }
+
 function unpack(raw, id, code) {
-  if (typeof raw !== 'string' || raw.length > 32768) throw Error();
-  const { type, detail } = JSON.parse(raw);
+  const text = decodePayload(raw);
+  if (typeof text !== 'string' || text.length > 32768) throw Error();
+  const { type, detail } = JSON.parse(text);
   if (!events.has(type) || detail == null) throw Error();
   if (type === 'snapshot') {
+    const inv =
+      detail.inventories && typeof detail.inventories === 'object'
+        ? detail.inventories[id]
+        : detail.inventory;
+    if (detail.chains && typeof detail.chains === 'object' && Array.isArray(detail.chains[id])) {
+      detail.chain = detail.chains[id][0];
+      detail.chainLeft = detail.chains[id][1];
+    }
     detail.players = detail.players.map((row) => {
       const p = Object.fromEntries(fields.map((field, i) => [field, row[i]]));
-      if (p.id === id) p.inventory = detail.inventory;
+      if (p.id === id) p.inventory = inv;
       return p;
     });
     delete detail.inventory;
+    delete detail.inventories;
+    delete detail.chains;
     if (
       !Array.isArray(detail.players) ||
       detail.players.length > 8 ||
@@ -119,29 +190,70 @@ function unpack(raw, id, code) {
   }
   return { type, detail };
 }
+
 function isVolatileRaw(raw) {
   return raw.startsWith('{"type":"state"') || raw.startsWith('{"type":"ping"');
+}
+
+function makeRelayLink({ brokerId, guestId, sendFn, onCloseFn }) {
+  const et = new EventTarget();
+  let open = true;
+  const link = {
+    relayed: true,
+    skipKeepalive: true,
+    brokerId,
+    guestId,
+    get open() {
+      return open;
+    },
+    on(type, fn) {
+      et.addEventListener(type, (e) => fn(e.detail));
+    },
+    emit(type, detail) {
+      et.dispatchEvent(new CustomEvent(type, { detail }));
+    },
+    send(data) {
+      if (open) sendFn?.(data);
+    },
+    close() {
+      if (!open) return;
+      open = false;
+      onCloseFn?.();
+      et.dispatchEvent(new Event('close'));
+    },
+  };
+  return link;
 }
 
 // RoomClient uses the same event interface for WebSocket and WebRTC.
 // Hosting runs the shared simulation once, regardless of the number of guests.
 // Volatile state/snapshot/ping/pong frames use an unreliable unordered secondary
-// DataChannel when available to eliminate head-of-line blocking.
+// DataChannel when available. Online peers blocked by Symmetric NAT / CGNAT /
+// cross-OS mDNS automatically fall back to the encrypted cloud relay.
 export class PeerRoom extends EventTarget {
   constructor({ type, code, lan, onReply }) {
     super();
     this.host = type === 'create';
     this.lan = !!lan;
     this.code = this.host ? hex(3) : code;
+    this.guestId = this.host ? null : hex(8);
+    this.sessionId = this.host ? hex(8) : null;
+    this.transportMode = this.lan ? 'lan' : 'connecting';
     this.readyState = 0;
     this.links = new Set();
     this.slotsByPeer = new Map();
+    this.hostRelayLinks = new Map();
+    this.relaySnapByBroker = new Map();
     this.monitors = new Set();
     this.touchWatchers = new Set();
     this.fastLink = null;
     this.fastTimer = null;
     this.connectRetryTimer = null;
+    this.p2pFallbackTimer = null;
+    this.hostFallbackTimer = null;
     this.retry = null;
+    this.relay = null;
+    this.guestRelay = null;
     this.onReply = onReply;
     this.onVisibility = () => {
       if (this.readyState === 3 || document.hidden) return;
@@ -151,13 +263,31 @@ export class PeerRoom extends EventTarget {
           this.peer.reconnect();
         } catch {}
       }
+      this.relay?.reconnect();
+      this.guestRelay?.reconnect();
+    };
+    this.onOnline = () => {
+      if (this.readyState === 3) return;
+      for (const touch of this.touchWatchers) touch();
+      if (this.peer && this.peer.disconnected && !this.peer.destroyed) {
+        try {
+          this.peer.reconnect();
+        } catch {}
+      }
+      this.relay?.reconnect();
+      this.guestRelay?.reconnect();
     };
     document.addEventListener('visibilitychange', this.onVisibility);
+    globalThis.addEventListener?.('online', this.onOnline);
     queueMicrotask(() =>
       this.begin(lan).catch(() =>
         this.fail('WebRTC could not start. Check your browser or try a different network.'),
       ),
     );
+  }
+  get transport() {
+    if (this.lan) return 'lan';
+    return this.transportMode;
   }
   emitStatus(text) {
     if (this.readyState !== 3) this.dispatchEvent(new CustomEvent('status', { detail: text }));
@@ -165,7 +295,7 @@ export class PeerRoom extends EventTarget {
   async begin(lan) {
     if (this.readyState !== 0) return;
     if (!lan && !navigator.onLine) return this.fail('You are offline. Choose Direct LAN for a local match.');
-    if (!globalThis.RTCPeerConnection)
+    if (!globalThis.RTCPeerConnection && this.lan)
       return this.fail('This browser does not support WebRTC. Try a recent desktop browser.');
     if (this.lan) {
       if (this.host) this.startHost();
@@ -177,28 +307,222 @@ export class PeerRoom extends EventTarget {
       }
       return;
     }
+    // Start cloud relay listener in parallel on Host so NAT-blocked peers
+    // (e.g. Android/Windows <-> Mac/iOS) can always join the exact same room.
+    if (this.host) {
+      this.startHostRelay();
+      this.hostFallbackTimer = setTimeout(() => {
+        if (this.readyState === 0 && !this.engine && this.relay?.connected) this.startHost();
+      }, 4000);
+    }
+    if (!globalThis.RTCPeerConnection) {
+      if (!this.host) this.startRelayFallback('nat');
+      return;
+    }
     const { Peer } = await import('peerjs');
     if (this.readyState !== 0) return;
     this.register(Peer, 0);
+  }
+  startHostRelay() {
+    if (this.relay || this.lan || !this.host || this.readyState === 3) return;
+    this.relay = openHostRelay({
+      code: this.code,
+      sessionId: this.sessionId,
+      onGuestHello: ({ guestId, peerId, brokerId }) => {
+        if (this.readyState === 3) return;
+        if (!this.engine) this.startHost();
+        const existing = this.hostRelayLinks.get(guestId);
+        if (existing && existing.open) {
+          this.relay?.sendControl(brokerId, { op: 'ready', g: guestId, s: this.sessionId });
+          return;
+        }
+        // Close any lingering unjoined WebRTC link from the same peer to avoid ghost slots.
+        if (peerId) {
+          const entry = this.slotsByPeer.get(peerId);
+          if (entry && entry.slot && !entry.slot.roomCode) {
+            try {
+              entry.link.close();
+            } catch {}
+          }
+        }
+        if (this.links.size >= 10) return;
+        const link = makeRelayLink({
+          brokerId,
+          guestId,
+          onCloseFn: () => {
+            if (this.hostRelayLinks.get(guestId) === link) this.hostRelayLinks.delete(guestId);
+            this.relay?.removeGuest(guestId);
+          },
+        });
+        this.hostRelayLinks.set(guestId, link);
+        this.accept(link);
+        link.emit('open');
+        this.relay?.sendControl(brokerId, { op: 'ready', g: guestId, s: this.sessionId });
+      },
+      onGuestMessage: ({ guestId, state, events: evList }) => {
+        if (this.readyState === 3) return;
+        const link = this.hostRelayLinks.get(guestId);
+        if (!link?.open) return;
+        if (Array.isArray(evList)) {
+          const cap = Math.min(evList.length, 24);
+          for (let i = 0; i < cap; i++) {
+            if (typeof evList[i] === 'string') link.emit('data', evList[i]);
+          }
+        }
+        if (typeof state === 'string') link.emit('data', state);
+      },
+      onGuestBye: ({ guestId }) => {
+        const link = this.hostRelayLinks.get(guestId);
+        if (link) link.close();
+      },
+    });
+    this.relay.ready.then(() => {
+      if (this.readyState === 0 && !this.engine && this.relay?.connected) {
+        clearTimeout(this.hostFallbackTimer);
+        // Wait briefly only when PeerJS is still opening, otherwise go live immediately.
+        this.hostFallbackTimer = setTimeout(() => {
+          if (this.readyState === 0 && !this.engine && this.relay?.connected) this.startHost();
+        }, 1200);
+      }
+    });
+  }
+  queueRelaySnapshot(brokerId, detail, slot) {
+    let bucket = this.relaySnapByBroker.get(brokerId);
+    if (!bucket || bucket.seq !== detail.seq) {
+      const base = { ...detail };
+      delete base.players;
+      delete base.stationWait;
+      delete base.inventory;
+      delete base.chain;
+      delete base.chainLeft;
+      bucket = {
+        seq: detail.seq,
+        base,
+        players: detail.players.map((p) => fields.map((k) => rounded(p[k]))),
+        stationWait: (detail.stationWait || []).map(rounded),
+        inventories: {},
+        chains: {},
+        hasChains: false,
+        scheduled: false,
+      };
+      this.relaySnapByBroker.set(brokerId, bucket);
+    }
+    bucket.inventories[slot.playerId] = detail.players.find((p) => p.id === slot.playerId)?.inventory;
+    if (detail.remaining !== undefined) {
+      bucket.hasChains = true;
+      bucket.chains[slot.playerId] = [detail.chain, detail.chainLeft];
+    }
+    if (!bucket.scheduled) {
+      bucket.scheduled = true;
+      queueMicrotask(() => {
+        if (this.readyState === 3) return;
+        const current = this.relaySnapByBroker.get(brokerId);
+        if (current !== bucket) return;
+        bucket.scheduled = false;
+        this.relay?.queueDownlink(brokerId, { snap: buildRelaySnapshotPacket(bucket) });
+      });
+    }
+  }
+  startRelayFallback(reason) {
+    if (this.readyState !== 0 || this.lan || this.host || this.transportMode !== 'connecting') return;
+    this.transportMode = 'relay';
+    clearTimeout(this.p2pFallbackTimer);
+    clearTimeout(this.connectRetryTimer);
+    this.p2pFallbackTimer = null;
+    this.connectRetryTimer = null;
+
+    // Detach stalled WebRTC link BEFORE closing so its close event doesn't abort PeerRoom.
+    const oldLink = this.link;
+    this.link = null;
+    try {
+      oldLink?.close();
+    } catch {}
+
+    this.emitStatus(
+      reason === 'lookup'
+        ? 'Checking cloud relay for host…'
+        : 'Direct P2P blocked · Switching to cloud relay…',
+    );
+
+    let relayLink = null;
+    connectGuestRelay({
+      code: this.code,
+      guestId: this.guestId,
+      peerId: this.peer?.id || '',
+      onStatus: (text) => this.emitStatus(text),
+      onDownlink: ({ snap, events: evList }) => {
+        if (!relayLink?.open || this.readyState === 3) return;
+        if (Array.isArray(evList)) {
+          for (let i = 0; i < evList.length; i++) {
+            const pair = evList[i];
+            if (!Array.isArray(pair) || pair.length < 2) continue;
+            const [target, payload] = pair;
+            if ((target === null || target === this.guestId) && typeof payload === 'string') {
+              relayLink.emit('data', payload);
+            }
+          }
+        }
+        if (typeof snap === 'string') relayLink.emit('data', snap);
+      },
+      onHostBye: () => {
+        relayLink?.close();
+      },
+      onClose: () => {
+        relayLink?.close();
+      },
+    })
+      .then((handle) => {
+        if (this.readyState !== 0) {
+          handle.close();
+          return;
+        }
+        this.guestRelay = handle;
+        relayLink = makeRelayLink({
+          brokerId: handle.brokerId,
+          guestId: this.guestId,
+          sendFn: (raw) => {
+            if (isVolatileRaw(raw)) handle.sendVolatile(raw);
+            else handle.sendReliable(raw);
+          },
+          onCloseFn: () => {
+            if (this.guestRelay === handle) {
+              this.guestRelay = null;
+              handle.close();
+            }
+          },
+        });
+        this.join(relayLink);
+        relayLink.emit('open');
+      })
+      .catch(() => {
+        if (this.readyState !== 0) return;
+        this.fail(
+          reason === 'lookup'
+            ? 'Room not found. Check the ID and make sure the host is online.'
+            : 'Could not connect to room. Check your network or try Direct LAN.',
+        );
+      });
   }
   register(Peer, attempt) {
     const peer = (this.peer = new Peer(prefix + (this.host ? this.code : hex(12)), {
       debug: 0,
       config: {
         iceServers: getIceServers(false),
-        iceCandidatePoolSize: 4,
+        // CRITICAL: iceCandidatePoolSize: 0 avoids Chromium's component-0 / mismatched-ufrag bug vs WebKit.
+        iceCandidatePoolSize: 0,
       },
     }));
     let connectRetryCount = 0;
     const current = () => this.peer === peer && this.readyState !== 3;
     const connectToHost = (retryCount) => {
-      if (!current() || this.readyState !== 0 || peer.destroyed) return;
+      if (!current() || this.readyState !== 0 || peer.destroyed || this.transportMode !== 'connecting') return;
       connectRetryCount = retryCount;
       const link = peer.connect(prefix + this.code, {
         serialization: 'raw',
         reliable: true,
         label: 'gridlash-v1',
       });
+      if (link.peerConnection) patchPeerConnection(link.peerConnection);
       this.join(link);
       const pc = link.peerConnection;
       if (pc?.addEventListener) {
@@ -207,19 +531,29 @@ export class PeerRoom extends EventTarget {
           if (pc.iceConnectionState === 'checking') {
             this.emitStatus('Negotiating peer connection…');
           } else if (pc.iceConnectionState === 'failed') {
-            this.fail(
-              'Direct P2P was blocked by a strict network/NAT. Connect both devices to the same Wi-Fi or try Direct LAN.',
-            );
+            this.startRelayFallback('nat');
           }
         });
+        pc.addEventListener('connectionstatechange', () => {
+          if (!current() || this.link !== link || this.readyState !== 0) return;
+          if (pc.connectionState === 'failed') {
+            this.startRelayFallback('nat');
+          }
+        });
+      }
+      if (!this.p2pFallbackTimer) {
+        this.p2pFallbackTimer = setTimeout(() => {
+          if (current() && this.readyState === 0 && this.transportMode === 'connecting') {
+            this.startRelayFallback('timeout');
+          }
+        }, 5500);
       }
     };
     peer.on('open', () => {
       if (!current()) return;
-
       if (this.readyState === 1) return;
       if (this.host) this.startHost();
-      else {
+      else if (this.transportMode === 'connecting') {
         this.emitStatus('Connecting to host…');
         connectToHost(0);
       }
@@ -227,6 +561,26 @@ export class PeerRoom extends EventTarget {
     peer.on('connection', (link) => {
       if (!current() || !this.host || !this.engine || link.serialization !== 'raw' || !link.peer.startsWith(prefix))
         return link.close();
+      // Patch peerConnection synchronously before PeerJS flushes queued ICE candidates.
+      if (link.peerConnection) {
+        patchPeerConnection(link.peerConnection);
+      } else {
+        if (typeof link._negotiator?.startConnection === 'function') {
+          const origStart = link._negotiator.startConnection.bind(link._negotiator);
+          link._negotiator.startConnection = (...args) => {
+            const res = origStart(...args);
+            if (link.peerConnection) patchPeerConnection(link.peerConnection);
+            return res;
+          };
+        }
+        if (typeof link.handleMessage === 'function') {
+          const origHandle = link.handleMessage.bind(link);
+          link.handleMessage = (msg) => {
+            if (link.peerConnection) patchPeerConnection(link.peerConnection);
+            return origHandle(msg);
+          };
+        }
+      }
       if (link.label === 'gridlash-v1-fast') {
         const entry = this.slotsByPeer.get(link.peer);
         if (!entry || entry.fast) return link.close();
@@ -239,10 +593,13 @@ export class PeerRoom extends EventTarget {
     peer.on('call', (call) => call.close());
     peer.on('error', (e) => {
       if (!current()) return;
+      // Non-fatal WebRTC errors (e.g. a single rejected candidate) should not abort negotiation.
+      if (e.type === 'webrtc') return;
       if (this.readyState === 1) {
         if (peer.destroyed) this.close();
         return;
       }
+      if (!this.host && this.transportMode === 'relay') return;
       if (e.type === 'unavailable-id' && attempt < 3) {
         this.peer = null;
         peer.destroy();
@@ -250,36 +607,49 @@ export class PeerRoom extends EventTarget {
         this.register(Peer, attempt + 1);
         return;
       }
-      if (!this.host && e.type === 'peer-unavailable' && connectRetryCount < 3) {
-        const nextRetry = connectRetryCount + 1;
-        this.emitStatus('Host busy or reconnecting — retrying…');
-        clearTimeout(this.connectRetryTimer);
-        this.connectRetryTimer = setTimeout(() => {
-          if (!current() || this.readyState !== 0) return;
-          if (this.link) {
-            try {
-              this.link.close();
-            } catch {}
+      if (!this.host && e.type === 'peer-unavailable') {
+        if (connectRetryCount < 1) {
+          const nextRetry = connectRetryCount + 1;
+          this.emitStatus('Host busy or reconnecting — retrying…');
+          clearTimeout(this.connectRetryTimer);
+          this.connectRetryTimer = setTimeout(() => {
+            if (!current() || this.readyState !== 0 || this.transportMode !== 'connecting') return;
+            const old = this.link;
             this.link = null;
-          }
-          connectToHost(nextRetry);
-        }, 1200 + connectRetryCount * 900);
+            try {
+              old?.close();
+            } catch {}
+            connectToHost(nextRetry);
+          }, 900);
+          return;
+        }
+        this.startRelayFallback('lookup');
         return;
       }
-      if (
-        ['network', 'socket-error', 'server-error'].includes(e.type) &&
-        attempt < 2 &&
-        this.readyState === 0
-      ) {
-        this.emitStatus('Reconnecting to room broker…');
-        clearTimeout(this.connectRetryTimer);
-        this.peer = null;
-        try {
-          peer.destroy();
-        } catch {}
-        this.connectRetryTimer = setTimeout(() => {
-          if (this.readyState === 0) this.register(Peer, attempt + 1);
-        }, 1500);
+      if (['network', 'socket-error', 'server-error'].includes(e.type) && this.readyState === 0) {
+        if (!this.host) {
+          this.startRelayFallback('broker');
+          return;
+        }
+        if (this.relay?.connected) {
+          this.startHost();
+          return;
+        }
+        if (attempt < 2) {
+          this.emitStatus('Reconnecting to room broker…');
+          clearTimeout(this.connectRetryTimer);
+          this.peer = null;
+          try {
+            peer.destroy();
+          } catch {}
+          this.connectRetryTimer = setTimeout(() => {
+            if (this.readyState === 0) this.register(Peer, attempt + 1);
+          }, 1500);
+          return;
+        }
+      }
+      if (this.host && this.relay?.connected) {
+        this.startHost();
         return;
       }
       this.fail(
@@ -304,10 +674,16 @@ export class PeerRoom extends EventTarget {
   }
   open() {
     if (this.readyState !== 0) return;
+    clearTimeout(this.p2pFallbackTimer);
+    this.p2pFallbackTimer = null;
+    if (!this.lan && !this.host && this.transportMode === 'connecting') this.transportMode = 'p2p';
     this.readyState = 1;
     this.dispatchEvent(new Event('open'));
   }
   startHost() {
+    if (this.engine || this.readyState === 3) return;
+    clearTimeout(this.hostFallbackTimer);
+    this.hostFallbackTimer = null;
     const engine = (this.engine = createRoomEngine({ hostOnly: true, generateCode: () => this.code }));
     this.owner = {
       owner: true,
@@ -320,6 +696,7 @@ export class PeerRoom extends EventTarget {
     };
     engine.attach(this.owner, hex(8));
     this.timer = setInterval(engine.tick, 33);
+    if (!this.lan) this.transportMode = 'p2p';
     this.open();
   }
   message(data) {
@@ -333,12 +710,13 @@ export class PeerRoom extends EventTarget {
     fast.on('close', clear);
     fast.on('error', clear);
     fast.on('data', (raw) => {
-      if (raw === '~' || !this.links.has(entry.link) || !entry.slot.roomCode) return;
-      if (typeof raw !== 'string' || raw.length > 2048) return;
+      const text = decodePayload(raw);
+      if (text === '~' || !this.links.has(entry.link) || !entry.slot.roomCode) return;
+      if (typeof text !== 'string' || text.length > 2048) return;
       try {
-        const { type } = JSON.parse(raw);
+        const { type } = JSON.parse(text);
         if (!fastActions.has(type)) return;
-        this.engine.receive(entry.slot, raw);
+        this.engine.receive(entry.slot, text);
       } catch {}
     });
   }
@@ -365,7 +743,7 @@ export class PeerRoom extends EventTarget {
           link.close();
           return;
         }
-        if ((link.dataChannel?.bufferedAmount ?? 0) < 4096) link.send('~');
+        if (!link.skipKeepalive && (link.dataChannel?.bufferedAmount ?? 0) < 4096) link.send('~');
       }, 2500);
     });
     link.on('data', touch);
@@ -380,6 +758,15 @@ export class PeerRoom extends EventTarget {
     const slot = {
       deliver: (type, detail) => {
         if (!link.open) return;
+        if (link.relayed) {
+          if (type === 'snapshot') {
+            this.queueRelaySnapshot(link.brokerId, detail, slot);
+          } else {
+            const payload = encode(type, detail, slot.playerId);
+            this.relay?.queueDownlink(link.brokerId, { event: [link.guestId, payload] });
+          }
+          return;
+        }
         const payload = encode(type, detail, slot.playerId);
         if (fastEvents.has(type)) {
           if (entry.fast?.open) {
@@ -426,15 +813,16 @@ export class PeerRoom extends EventTarget {
       link.close();
     });
     link.on('data', (raw) => {
-      if (raw === '~') return;
+      const text = decodePayload(raw);
+      if (text === '~') return;
       if (!this.links.has(link)) return;
       try {
-        if (typeof raw !== 'string' || raw.length > 4096) return link.close();
-        const { type } = JSON.parse(raw);
+        if (typeof text !== 'string' || text.length > 4096) return link.close();
+        const { type } = JSON.parse(text);
         if (!actions.has(type)) return link.close();
         if (type === 'leave') return link.close();
         if (!slot.roomCode && type !== 'join' && type !== 'ping') return;
-        engine.receive(slot, raw);
+        engine.receive(slot, text);
         if (slot.roomCode) clearTimeout(timer);
       } catch {
         link.close();
@@ -442,13 +830,14 @@ export class PeerRoom extends EventTarget {
     });
   }
   openGuestFast() {
-    if (this.lan || !this.peer || this.peer.destroyed || this.fastLink) return;
+    if (this.lan || this.transportMode === 'relay' || !this.peer || this.peer.destroyed || this.fastLink) return;
     try {
       const fast = this.peer.connect(prefix + this.code, {
         serialization: 'raw',
         reliable: false,
         label: 'gridlash-v1-fast',
       });
+      if (fast.peerConnection) patchPeerConnection(fast.peerConnection);
       this.fastLink = fast;
       const clear = () => {
         if (this.fastLink === fast) this.fastLink = null;
@@ -456,9 +845,10 @@ export class PeerRoom extends EventTarget {
       fast.on('close', clear);
       fast.on('error', clear);
       fast.on('data', (raw) => {
-        if (raw === '~' || this.readyState !== 1) return;
+        const text = decodePayload(raw);
+        if (text === '~' || this.readyState !== 1) return;
         try {
-          const packet = unpack(raw, this.id, this.code);
+          const packet = unpack(text, this.id, this.code);
           if (fastEvents.has(packet.type)) this.message(JSON.stringify(packet));
         } catch {}
       });
@@ -473,22 +863,34 @@ export class PeerRoom extends EventTarget {
     });
     link.on('error', () => {
       if (this.link !== link) return;
+      if (!this.lan && !this.host && this.readyState === 0 && this.transportMode === 'connecting') {
+        this.startRelayFallback('nat');
+        return;
+      }
       this.fail('Peer connection failed. Check your network and try again.');
     });
     link.on('close', () => {
       if (this.link !== link) return;
+      if (!this.lan && !this.host && this.readyState === 0 && this.transportMode === 'connecting') {
+        this.startRelayFallback('nat');
+        return;
+      }
       this.close();
     });
     link.on('data', (raw) => {
-      if (this.link !== link || raw === '~') return;
+      if (this.link !== link) return;
+      const text = decodePayload(raw);
+      if (text === '~') return;
       try {
-        const packet = unpack(raw, this.id, this.code);
+        const packet = unpack(text, this.id, this.code);
         if (packet.type === 'joined') {
           this.id = packet.detail.id;
           clearTimeout(this.fastTimer);
-          this.fastTimer = setTimeout(() => {
-            if (this.readyState === 1) this.openGuestFast();
-          }, 500);
+          if (!this.lan && this.transportMode !== 'relay') {
+            this.fastTimer = setTimeout(() => {
+              if (this.readyState === 1) this.openGuestFast();
+            }, 500);
+          }
         }
         this.message(JSON.stringify(packet));
       } catch {
@@ -515,7 +917,7 @@ export class PeerRoom extends EventTarget {
   send(raw) {
     if (this.readyState !== 1) return;
     if (this.host) this.engine.receive(this.owner, raw);
-    else if (this.link.open) {
+    else if (this.link?.open) {
       if (isVolatileRaw(raw)) {
         if (this.fastLink?.open) {
           const fBuf = this.fastLink.dataChannel?.bufferedAmount ?? 0;
@@ -529,7 +931,8 @@ export class PeerRoom extends EventTarget {
           return;
         }
       }
-      if ((this.link.dataChannel?.bufferedAmount ?? 0) > 24576 && raw.startsWith('{"type":"state"')) return;
+      if (!this.link.relayed && (this.link.dataChannel?.bufferedAmount ?? 0) > 24576 && raw.startsWith('{"type":"state"'))
+        return;
       this.link.send(raw);
     }
   }
@@ -541,16 +944,28 @@ export class PeerRoom extends EventTarget {
   close() {
     if (this.readyState === 3) return;
     this.readyState = 3;
+    this.transportMode = 'closed';
     clearInterval(this.timer);
     clearTimeout(this.retry);
     clearTimeout(this.connectRetryTimer);
+    clearTimeout(this.p2pFallbackTimer);
+    clearTimeout(this.hostFallbackTimer);
     clearTimeout(this.fastTimer);
     document.removeEventListener('visibilitychange', this.onVisibility);
+    globalThis.removeEventListener?.('online', this.onOnline);
     this.touchWatchers.clear();
     for (const stop of this.monitors) stop();
     this.fastLink?.close();
     this.fastLink = null;
-    this.link?.close();
+    const activeLink = this.link;
+    this.link = null;
+    activeLink?.close();
+    this.guestRelay?.close();
+    this.guestRelay = null;
+    this.relay?.close();
+    this.relay = null;
+    this.hostRelayLinks.clear();
+    this.relaySnapByBroker.clear();
     for (const entry of this.slotsByPeer.values()) entry.fast?.close();
     this.slotsByPeer.clear();
     for (const link of this.links) link.close();

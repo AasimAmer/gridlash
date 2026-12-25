@@ -22,6 +22,9 @@ export class RoomClient extends EventTarget {
     this.lastSnapSeq = 0;
     this.pingTimer = null;
   }
+  get transport() {
+    return this.socket?.transport || (this.peer ? 'p2p' : 'ws');
+  }
   emit(type, detail) {
     this.dispatchEvent(new CustomEvent(type, { detail }));
   }
@@ -188,7 +191,7 @@ export class RoomClient extends EventTarget {
         this.pending = null;
         this.disconnect();
         reject(new Error('No response from the room server. Please try again.'));
-      }, 6000);
+      }, 9000);
       this.pending = { resolve, reject, timer };
       this.send(type, detail);
     });

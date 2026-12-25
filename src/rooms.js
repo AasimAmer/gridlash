@@ -5,7 +5,10 @@ import { layout } from './selection.js';
 
 // Extract only the ID. Never navigate to a URL supplied in the code field.
 export function roomId(text) {
-  const input = text.trim();
+  const input = String(text || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   const invite = input.match(
     /(?:[?&#](?:room|roomId|roomName)=|\broom(?: id| code)?\s*[:#]?\s+)([a-f0-9]{6})(?=$|[\s&#.,!])/i,
   );
