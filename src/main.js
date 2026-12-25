@@ -25,18 +25,8 @@ import {
   QUALITY_PRESETS,
 } from './config.js';
 
-function detectDefaultQuality(touchEnabled) {
-  const cores = navigator.hardwareConcurrency || 4;
-  const mem = navigator.deviceMemory;
-  const dpr = window.devicePixelRatio || 1;
-  if (touchEnabled) {
-    if (cores <= 2 || (mem != null && mem <= 2)) return 'ultralow';
-    if (cores <= 4 && (mem != null && mem <= 3)) return 'low';
-    if (cores >= 6 || dpr >= 2.5) return 'high';
-    return 'medium';
-  }
-  if (cores <= 4 && mem != null && mem <= 4) return 'medium';
-  return 'high';
+function detectDefaultQuality() {
+  return 'low';
 }
 import { MAPS } from './maps.js';
 import { createUI, modal, closeModal, icon, toast } from './ui.js';
@@ -68,6 +58,7 @@ const game = new Game(sound, net, {
 });
 game.touch = new TouchPad(game);
 const data = structuredClone(DEFAULT_SAVE);
+document.documentElement.dataset.quality = data.settings.quality;
 let mode = 'elimination',
   mapIndex = 0,
   screen = 'home',
@@ -100,10 +91,9 @@ function focusState(out) {
   if (away && game.active && !game.paused) game.pause();
   soundLevel();
 }
-window.addEventListener('pagehide', () => {
-  if (net.peer && net.socket) {
+window.addEventListener('pagehide', (e) => {
+  if (!e.persisted && net.peer && net.socket) {
     net.disconnect();
-    home();
   }
 });
 window.addEventListener('blur', () => focusState(true));
@@ -1068,12 +1058,15 @@ function roomSetup(join = false, code = '', lan = false) {
   }
   const input = $('code');
   if (lan) {
-    document.querySelector('label[for=code]').textContent = 'Host pairing text';
-    input.maxLength = 17000;
-    input.placeholder = 'Paste invite';
+    document.querySelector('label[for=code]').textContent = 'Host invite code';
+    input.autocapitalize = 'off';
+    input.maxLength = 2048;
+    input.placeholder = 'Paste GL2-… code';
     input.spellcheck = false;
     $('join-room').querySelector('span').textContent = 'Get reply';
     $('create-room').firstChild.textContent = 'Create LAN room';
+  } else {
+    input.autocapitalize = 'characters';
   }
   const syncBrief = () => {
     const brief = $('mp-brief');
@@ -1120,8 +1113,15 @@ function roomSetup(join = false, code = '', lan = false) {
   const preview = () => {
     if (lan) {
       input.classList.add('long-code');
-      $('challenge-tip').textContent =
-        'Ask your host to choose Pair player. Paste their invite, then send your reply back to them.';
+      let ok = false;
+      try {
+        ok = !!offerCode(input.value);
+      } catch {}
+      input.classList.toggle('valid', ok);
+      input.removeAttribute('aria-invalid');
+      $('challenge-tip').textContent = ok
+        ? 'Short invite code ready. Tap Get reply to generate your reply code.'
+        : 'Ask your host to tap Pair player, paste their short code here, then send back your reply code.';
       $('room-error').textContent = '';
       return;
     }
@@ -1195,8 +1195,9 @@ function roomSetup(join = false, code = '', lan = false) {
     if (lan) {
       try {
         return connect(offerCode(input.value), input.value.trim());
-      } catch {
-        $('room-error').textContent = 'Paste the full invite from Pair player.';
+      } catch (err) {
+        $('room-error').textContent = err?.message || 'Paste the full invite code from Pair player.';
+        input.setAttribute('aria-invalid', 'true');
         return;
       }
     }
@@ -1254,21 +1255,41 @@ async function copy(text) {
   try {
     await navigator.clipboard.writeText(text);
     toast('Copied to clipboard');
-  } catch {
-    window.prompt('Copy to share', text);
-  }
+    return;
+  } catch {}
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+    document.body.append(area);
+    area.select();
+    area.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    area.remove();
+    if (ok) {
+      toast('Copied to clipboard');
+      return;
+    }
+  } catch {}
+  window.prompt('Copy to share', text);
 }
+net.addEventListener('status', ({ detail }) => {
+  if (screen === 'connecting' && $('connect-step')) $('connect-step').textContent = detail;
+});
 net.addEventListener('reply', ({ detail }) => {
   if (screen !== 'connecting') return;
   const cancel = $('cancel-room').onclick;
-  dialog(
+  roomDialog(
     'connecting',
-    'Send your reply',
-    'Direct LAN',
-    `
-    <p>Send this reply privately to the host within three minutes. Keep this window open until they pair you.</p>
-    <textarea readonly id="pair-text" aria-label="Your reply"></textarea>
-    ${primary('copy-reply', 'Copy reply')}${secondary('cancel-room', 'Cancel')}`,
+    'Send reply code',
+    null,
+    `<div class="lan-pair-card lan-reply-card">
+      <div class="pair-step">Direct LAN · Step 2 of 2 <span class="pair-meta">${detail.length} chars · valid 3 min</span></div>
+      <p>Send this short reply code back to the host. Keep this screen open until you join the lobby.</p>
+      <textarea readonly id="pair-text" rows="3" aria-label="Your reply"></textarea>
+      <div class="pair-actions">${primary('copy-reply', 'Copy reply code')}${secondary('cancel-room', 'Cancel')}</div>
+    </div>`,
     cancel,
   );
   $('pair-text').value = detail;
@@ -1281,44 +1302,70 @@ async function pairPlayer() {
     socket.cancelOffer();
     lobby();
   };
-  dialog(
+  roomDialog(
     'pair',
     'Pair player',
-    'Direct LAN',
-    `
-    <p>Send this invite privately to one friend. They have three minutes to paste it under Direct LAN and send back their reply.</p>
-    <textarea readonly id="pair-text" aria-label="Invite" placeholder="Preparing invite…"></textarea>
-    ${secondary('copy-pair', 'Copy invite')}
-    <label class="field">Their reply<input id="peer-answer" autocomplete="off" maxlength="17000" placeholder="Paste reply here"></label>
-    <p role="status" id="pair-status">Keep this window open until your friend joins.</p>
-    ${primary('accept-pair', 'Connect player')}`,
+    net.room,
+    `<div class="lan-pair-grid">
+      <div class="lan-pair-card">
+        <div class="pair-step">Step 1 · Share invite <span class="pair-meta" id="pair-len"></span></div>
+        <p>Send this short code to one friend. They paste it under Direct LAN and send back a reply code.</p>
+        <textarea readonly id="pair-text" rows="3" aria-label="Invite" placeholder="Generating short code…"></textarea>
+        ${secondary('copy-pair', 'Copy invite code')}
+      </div>
+      <div class="lan-pair-card">
+        <div class="pair-step">Step 2 · Connect player</div>
+        <div class="pair-answer-head"><label for="peer-answer">Their reply code</label><button type="button" id="paste-answer">Paste</button></div>
+        <input id="peer-answer" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" placeholder="Paste GL2-… reply">
+        <p role="status" id="pair-status">Keep this screen open until your friend joins.</p>
+        ${primary('accept-pair', 'Connect player')}
+      </div>
+    </div>`,
     cancel,
   );
   const out = $('pair-text'),
+    lenEl = $('pair-len'),
+    answerEl = $('peer-answer'),
     button = $('accept-pair'),
     status = $('pair-status'),
-    share = $('copy-pair');
+    share = $('copy-pair'),
+    pasteBtn = $('paste-answer');
   share.disabled = button.disabled = true;
   share.onclick = () => copy(out.value);
+  pasteBtn.onclick = async () => {
+    try {
+      const value = await navigator.clipboard.readText();
+      if (!answerEl.isConnected) return;
+      answerEl.value = value.trim();
+      answerEl.focus();
+    } catch {
+      if (!status.isConnected) return;
+      status.textContent = game.touch.enabled
+        ? 'Long-press the reply box and tap Paste.'
+        : 'Paste directly using Ctrl+V or ⌘V.';
+      answerEl.focus();
+    }
+  };
   try {
     out.value = await socket.offer();
+    if (lenEl) lenEl.textContent = `${out.value.length} chars · valid 3 min`;
     share.disabled = button.disabled = false;
-  } catch {
-    status.textContent = 'Pairing failed. Close and retry with LAN access enabled.';
+  } catch (err) {
+    status.textContent = err?.message || 'Pairing failed. Close and retry with LAN access enabled.';
     return;
   }
   button.onclick = async () => {
     button.disabled = true;
     try {
-      await socket.answer($('peer-answer').value);
+      await socket.answer(answerEl.value);
       status.textContent = 'Connecting to player…';
       setTimeout(() => {
         if (status.isConnected)
           status.textContent = 'Still waiting. Check the local network or close and try a new invite.';
       }, 12000);
-    } catch {
+    } catch (err) {
       button.disabled = false;
-      status.textContent = 'Check the reply or start a new pairing.';
+      status.textContent = err?.message || 'Check the reply code or start a new pairing.';
     }
   };
 }

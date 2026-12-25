@@ -1,5 +1,6 @@
 import { createRoomEngine } from './roomEngine.js';
 import { directLink } from './direct.js';
+import { getIceServers } from './ice.js';
 import { MP_MODE_IDS, WEAPON_IDS, mpModeById } from './config.js';
 
 const prefix = 'gridlash-v1-';
@@ -136,13 +137,30 @@ export class PeerRoom extends EventTarget {
     this.links = new Set();
     this.slotsByPeer = new Map();
     this.monitors = new Set();
+    this.touchWatchers = new Set();
     this.fastLink = null;
+    this.fastTimer = null;
+    this.connectRetryTimer = null;
+    this.retry = null;
     this.onReply = onReply;
+    this.onVisibility = () => {
+      if (this.readyState === 3 || document.hidden) return;
+      for (const touch of this.touchWatchers) touch();
+      if (this.peer && this.peer.disconnected && !this.peer.destroyed) {
+        try {
+          this.peer.reconnect();
+        } catch {}
+      }
+    };
+    document.addEventListener('visibilitychange', this.onVisibility);
     queueMicrotask(() =>
       this.begin(lan).catch(() =>
         this.fail('WebRTC could not start. Check your browser or try a different network.'),
       ),
     );
+  }
+  emitStatus(text) {
+    if (this.readyState !== 3) this.dispatchEvent(new CustomEvent('status', { detail: text }));
   }
   async begin(lan) {
     if (this.readyState !== 0) return;
@@ -164,17 +182,47 @@ export class PeerRoom extends EventTarget {
     this.register(Peer, 0);
   }
   register(Peer, attempt) {
-    const peer = (this.peer = new Peer(prefix + (this.host ? this.code : hex(12)), { debug: 0 }));
+    const peer = (this.peer = new Peer(prefix + (this.host ? this.code : hex(12)), {
+      debug: 0,
+      config: {
+        iceServers: getIceServers(false),
+        iceCandidatePoolSize: 4,
+      },
+    }));
+    let connectRetryCount = 0;
     const current = () => this.peer === peer && this.readyState !== 3;
+    const connectToHost = (retryCount) => {
+      if (!current() || this.readyState !== 0 || peer.destroyed) return;
+      connectRetryCount = retryCount;
+      const link = peer.connect(prefix + this.code, {
+        serialization: 'raw',
+        reliable: true,
+        label: 'gridlash-v1',
+      });
+      this.join(link);
+      const pc = link.peerConnection;
+      if (pc?.addEventListener) {
+        pc.addEventListener('iceconnectionstatechange', () => {
+          if (!current() || this.link !== link || this.readyState !== 0) return;
+          if (pc.iceConnectionState === 'checking') {
+            this.emitStatus('Negotiating peer connection…');
+          } else if (pc.iceConnectionState === 'failed') {
+            this.fail(
+              'Direct P2P was blocked by a strict network/NAT. Connect both devices to the same Wi-Fi or try Direct LAN.',
+            );
+          }
+        });
+      }
+    };
     peer.on('open', () => {
       if (!current()) return;
 
       if (this.readyState === 1) return;
       if (this.host) this.startHost();
-      else
-        this.join(
-          peer.connect(prefix + this.code, { serialization: 'raw', reliable: true, label: 'gridlash-v1' }),
-        );
+      else {
+        this.emitStatus('Connecting to host…');
+        connectToHost(0);
+      }
     });
     peer.on('connection', (link) => {
       if (!current() || !this.host || !this.engine || link.serialization !== 'raw' || !link.peer.startsWith(prefix))
@@ -200,6 +248,38 @@ export class PeerRoom extends EventTarget {
         peer.destroy();
         this.code = this.host ? hex(3) : this.code;
         this.register(Peer, attempt + 1);
+        return;
+      }
+      if (!this.host && e.type === 'peer-unavailable' && connectRetryCount < 3) {
+        const nextRetry = connectRetryCount + 1;
+        this.emitStatus('Host busy or reconnecting — retrying…');
+        clearTimeout(this.connectRetryTimer);
+        this.connectRetryTimer = setTimeout(() => {
+          if (!current() || this.readyState !== 0) return;
+          if (this.link) {
+            try {
+              this.link.close();
+            } catch {}
+            this.link = null;
+          }
+          connectToHost(nextRetry);
+        }, 1200 + connectRetryCount * 900);
+        return;
+      }
+      if (
+        ['network', 'socket-error', 'server-error'].includes(e.type) &&
+        attempt < 2 &&
+        this.readyState === 0
+      ) {
+        this.emitStatus('Reconnecting to room broker…');
+        clearTimeout(this.connectRetryTimer);
+        this.peer = null;
+        try {
+          peer.destroy();
+        } catch {}
+        this.connectRetryTimer = setTimeout(() => {
+          if (this.readyState === 0) this.register(Peer, attempt + 1);
+        }, 1500);
         return;
       }
       this.fail(
@@ -266,26 +346,29 @@ export class PeerRoom extends EventTarget {
   // links in the lobby as well as during play without sending frame data.
   watch(link) {
     let last, timer;
+    const touch = () => {
+      last = performance.now();
+    };
     const cleanup = () => {
       clearInterval(timer);
       this.monitors.delete(cleanup);
+      this.touchWatchers.delete(touch);
     };
     this.monitors.add(cleanup);
+    this.touchWatchers.add(touch);
     link.on('open', () => {
       last = performance.now();
       timer = setInterval(() => {
         if (!link.open) return cleanup();
-        if (performance.now() - last > 11000) {
+        if (!document.hidden && performance.now() - last > 22000) {
           cleanup();
           link.close();
           return;
         }
-        if (link.dataChannel.bufferedAmount < 4096) link.send('~');
+        if ((link.dataChannel?.bufferedAmount ?? 0) < 4096) link.send('~');
       }, 2500);
     });
-    link.on('data', () => {
-      last = performance.now();
-    });
+    link.on('data', touch);
     link.on('close', cleanup);
     link.on('error', cleanup);
   }
@@ -311,7 +394,7 @@ export class PeerRoom extends EventTarget {
             return;
           }
         }
-        const backlog = link.dataChannel.bufferedAmount;
+        const backlog = link.dataChannel?.bufferedAmount ?? 0;
         if (backlog > 262144) return link.close();
         if (type === 'snapshot' && backlog > 24576) return;
         link.send(payload);
@@ -385,16 +468,28 @@ export class PeerRoom extends EventTarget {
     this.watch(link);
     this.link = link;
     link.on('open', () => {
+      if (this.link !== link) return;
       this.open();
-      this.openGuestFast();
     });
-    link.on('error', () => this.fail('Peer connection failed. Check your network and try again.'));
-    link.on('close', () => this.close());
+    link.on('error', () => {
+      if (this.link !== link) return;
+      this.fail('Peer connection failed. Check your network and try again.');
+    });
+    link.on('close', () => {
+      if (this.link !== link) return;
+      this.close();
+    });
     link.on('data', (raw) => {
-      if (raw === '~') return;
+      if (this.link !== link || raw === '~') return;
       try {
         const packet = unpack(raw, this.id, this.code);
-        if (packet.type === 'joined') this.id = packet.detail.id;
+        if (packet.type === 'joined') {
+          this.id = packet.detail.id;
+          clearTimeout(this.fastTimer);
+          this.fastTimer = setTimeout(() => {
+            if (this.readyState === 1) this.openGuestFast();
+          }, 500);
+        }
         this.message(JSON.stringify(packet));
       } catch {
         this.fail('Incompatible room data. Ask the host to reload the game.');
@@ -434,7 +529,7 @@ export class PeerRoom extends EventTarget {
           return;
         }
       }
-      if (this.link.dataChannel.bufferedAmount > 24576 && raw.startsWith('{"type":"state"')) return;
+      if ((this.link.dataChannel?.bufferedAmount ?? 0) > 24576 && raw.startsWith('{"type":"state"')) return;
       this.link.send(raw);
     }
   }
@@ -448,6 +543,10 @@ export class PeerRoom extends EventTarget {
     this.readyState = 3;
     clearInterval(this.timer);
     clearTimeout(this.retry);
+    clearTimeout(this.connectRetryTimer);
+    clearTimeout(this.fastTimer);
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    this.touchWatchers.clear();
     for (const stop of this.monitors) stop();
     this.fastLink?.close();
     this.fastLink = null;

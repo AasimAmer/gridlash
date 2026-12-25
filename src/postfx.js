@@ -293,15 +293,15 @@ void main() {
 `;
 
 export class PostFX {
-  constructor(gl) {
+  constructor(gl, initialMode = 'high') {
     this.gl = gl;
     // Verify HalfFloat render targets are supported (standard in WebGL 2 Safari & Chrome).
     this.supported =
       gl.capabilities.isWebGL2 &&
       (gl.extensions.has('EXT_color_buffer_half_float') || gl.extensions.has('EXT_color_buffer_float'));
-    this.mode = 'high';
+    this.mode = initialMode;
     this.renderScale = 1;
-    this.enabled = this.supported;
+    this.enabled = this.supported && initialMode !== 'off';
     this.lastPassCount = 0;
     if (!this.supported) return;
 
@@ -374,7 +374,7 @@ export class PostFX {
     this.curSh = 0;
     this.activeGrade = 'grid';
     this.setGrade('grid');
-    this.ensureTargets();
+    if (this.enabled) this.ensureTargets();
   }
 
   setMode(mode = 'high') {
@@ -400,17 +400,27 @@ export class PostFX {
     if (!this.supported) return;
     const g = GRADES[id] || GRADES.grid;
     const u = this.compMat.uniforms;
-    u.uExposure.value = g.exposure;
-    u.uContrast.value = g.contrast;
-    u.uShadowLift.value = g.shadowLift;
-    u.uSaturation.value = g.saturation;
-    u.uVibrance.value = g.vibrance;
-    u.uBloomStrength.value = this.mode === 'lite' ? g.bloomStrength * 0.85 : g.bloomStrength;
-    u.uVignette.value = g.vignette;
-    u.uChroma.value = this.mode === 'lite' ? 0 : g.chroma;
-    u.uShadowTint.value.set(...g.shadowTint);
-    u.uHighlightTint.value.set(...g.highlightTint);
-    this.prefilterMat.uniforms.uThreshold.value = g.bloomThreshold;
+    const lite = this.mode === 'lite';
+    u.uExposure.value = lite ? g.exposure * 1.15 : g.exposure;
+    u.uContrast.value = lite ? 1 + (g.contrast - 1) * 0.3 : g.contrast;
+    u.uShadowLift.value = lite ? g.shadowLift + 0.026 : g.shadowLift;
+    u.uSaturation.value = lite ? 1 + (g.saturation - 1) * 0.35 : g.saturation;
+    u.uVibrance.value = lite ? g.vibrance * 0.35 : g.vibrance;
+    u.uBloomStrength.value = lite ? g.bloomStrength * 0.65 : g.bloomStrength;
+    u.uVignette.value = lite ? g.vignette * 0.3 : g.vignette;
+    u.uChroma.value = lite ? 0 : g.chroma;
+    const tintScale = lite ? 0.25 : 1;
+    u.uShadowTint.value.set(
+      g.shadowTint[0] * tintScale,
+      g.shadowTint[1] * tintScale,
+      g.shadowTint[2] * tintScale,
+    );
+    u.uHighlightTint.value.set(
+      g.highlightTint[0] * tintScale,
+      g.highlightTint[1] * tintScale,
+      g.highlightTint[2] * tintScale,
+    );
+    this.prefilterMat.uniforms.uThreshold.value = lite ? g.bloomThreshold + 0.08 : g.bloomThreshold;
   }
 
   setShotPulse(v) {

@@ -375,7 +375,7 @@ export const mpGoal = (id, ffa = false) => {
 };
 export const DEFAULT_SAVE = {
   bests: {},
-  settings: { sensitivity: 1, fov: 74, volume: 0.5, footsteps: 1, difficulty: 'normal', quality: 'high' },
+  settings: { sensitivity: 1, fov: 74, volume: 0.5, footsteps: 1, difficulty: 'normal', quality: 'low' },
   stats: { kills: 0, deaths: 0, wins: 0, matches: 0 },
   name: 'Operator',
 };

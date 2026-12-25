@@ -58,8 +58,11 @@ export class RoomClient extends EventTarget {
           );
           socket.close();
         },
-        lan ? 180000 : this.peer ? 22000 : 6000,
+        lan ? 180000 : this.peer ? 28000 : 6000,
       );
+      socket.addEventListener('status', (event) => {
+        if (this.socket === socket && event.detail) this.emit('status', event.detail);
+      });
       socket.addEventListener('open', () => {
         clearTimeout(timeout);
         if (this.socket !== socket) {

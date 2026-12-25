@@ -730,9 +730,9 @@ export class ArenaView {
     this.botShadows.renderOrder = 1;
     this.botShadows.count = 0;
     world.add(this.botShadows);
-    this.preset = qualityPreset('high');
+    this.preset = qualityPreset('low');
     this.lastPostPasses = 0;
-    this.postfx = new PostFX(gl);
+    this.postfx = new PostFX(gl, 'off');
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -765,10 +765,11 @@ export class ArenaView {
     } else {
       const env = this.arenaEnvs.get(id || this.mapId);
       if (env) this.world.environment = this.overlay.environment = env;
-      this.world.environmentIntensity = theme.envIntensity;
-      this.overlay.environmentIntensity = theme.overlayEnvInt;
-      this.fill.intensity = theme.hemiIntensity;
-      this.overlayFill.intensity = theme.overlayHemiInt;
+      const isBalanced = p.id === 'medium';
+      this.world.environmentIntensity = theme.envIntensity + (isBalanced ? 0.14 : 0);
+      this.overlay.environmentIntensity = theme.overlayEnvInt + (isBalanced ? 0.08 : 0);
+      this.fill.intensity = theme.hemiIntensity + (isBalanced ? 0.2 : 0);
+      this.overlayFill.intensity = theme.overlayHemiInt + (isBalanced ? 0.14 : 0);
     }
     if (p.useRimLight) {
       if (!this.rim.parent) this.world.add(this.rim);
@@ -793,7 +794,7 @@ export class ArenaView {
       });
     }
   }
-  level(id, quality = 'high') {
+  level(id, quality = 'low') {
     this.clear();
     const nextPreset = qualityPreset(quality);
     const qualityChanged = this.quality !== nextPreset.id;

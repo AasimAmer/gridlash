@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Box3, Group } from 'three';
-import { QUALITY_IDS, QUALITY_PRESETS, WEAPON_IDS, qualityPreset } from '../src/config.js';
+import { DEFAULT_SAVE, QUALITY_IDS, QUALITY_PRESETS, WEAPON_IDS, qualityPreset } from '../src/config.js';
 import { attachActorLOD, batchActor, batchWeapon, buildRemoteWeapon, setActorLOD } from '../src/batching.js';
 import { createCharacter, createViewWeapon } from '../src/models.js';
 import { Effects } from '../src/effects.js';
@@ -27,6 +27,7 @@ test('All four quality presets exist with monotonic GPU budget scaling', () => {
   assert.equal(md.shadowSize, 1024);
   assert.equal(hi.shadowSize, 2048);
   assert.equal(qualityPreset('unknown').id, 'high');
+  assert.equal(DEFAULT_SAVE.settings.quality, 'low');
 });
 
 test('Character LOD1 cuts geometry significantly while preserving helmet bounds', () => {
