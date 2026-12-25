@@ -1,0 +1,16 @@
+node_modules/
+dist/
+final/
+pre-touch-WqhK4n/
+v4/
+docs/
+scratch*
+vector-html5.zip
+vector-room-server.zip
+gridlash-html5.zip
+gridlash-room-server.zip
+.env
+test-results/
+playwright-report/
+.DS_Store
+*.log

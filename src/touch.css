@@ -1,0 +1,393 @@
+/* Mobile touch controls — Obsidian Carbon × Phosphor Volt optic discs
+   and full-fit 8-weapon strip across all portrait & landscape viewports. */
+#touch-pad,
+.touch-playing .weapon-slots,
+#touch-pad button {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  pointer-events: auto;
+}
+#touch-pad {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  font-size: calc(clamp(38px, min(12vh, 7vw), 66px) * var(--pad-scale));
+  --floor: max(58px, 14vh);
+  --edge: max(10px, env(safe-area-inset-right), 1.8vw);
+}
+#touch-pad.southpaw {
+  direction: rtl;
+}
+#touch-pad button,
+#touch-pad .stick {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 1em;
+  height: 1em;
+  background: rgba(18, 40, 76, 0.64);
+  border: 1.5px solid rgba(214, 238, 255, 0.68);
+  border-radius: 50%;
+  box-shadow:
+    0 3px 14px rgba(6, 18, 42, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    inset 0 0 0 3px rgba(13, 27, 52, 0.35);
+  color: var(--ink-ceramic);
+}
+#touch-pad button {
+  inset-inline-end: var(--edge);
+  transition:
+    background 0.08s,
+    border-color 0.08s,
+    color 0.08s;
+}
+#touch-pad svg {
+  width: 55%;
+  height: 55%;
+  pointer-events: none;
+}
+#touch-pad [data-pad='menu'],
+#touch-pad [data-pad='full'],
+#touch-pad [data-pad='scores'] {
+  width: max(36px, 0.78em);
+  height: max(36px, 0.78em);
+  top: max(10px, env(safe-area-inset-top));
+  border-radius: 18%;
+  border: 1px solid var(--hairline-strong);
+  right: var(--edge);
+  left: auto;
+}
+#touch-pad [data-pad='full'] {
+  top: calc(max(10px, env(safe-area-inset-top)) + max(36px, 0.78em) + 7px);
+}
+#touch-pad [data-pad='full'][aria-pressed='true'] {
+  border-color: var(--volt);
+  color: var(--volt);
+}
+#touch-pad [data-pad='scores'] {
+  right: calc(var(--edge) + max(36px, 0.78em) + 7px);
+}
+#touch-pad [data-pad='fire'],
+#touch-pad [data-pad='alt'] {
+  border: 2px solid var(--volt);
+  color: var(--volt);
+  box-shadow:
+    inset 0 0 0 3px rgba(5, 7, 11, 0.72),
+    0 0 14px rgba(217, 255, 46, 0.22);
+}
+#touch-pad [data-pad='fire'] {
+  width: 1.42em;
+  height: 1.42em;
+  inset-inline-end: calc(var(--edge) + 1.18em);
+  bottom: calc(var(--floor) + 1.04em);
+}
+#touch-pad [data-pad='alt'] {
+  inset-inline-start: 21%;
+  inset-inline-end: auto;
+  top: 27%;
+}
+#touch-pad [data-pad='aim'] {
+  inset-inline-end: calc(var(--edge) + 1.13em);
+  bottom: calc(var(--floor) + 2.62em);
+}
+#touch-pad [data-pad='jump'] {
+  bottom: calc(var(--floor) + 1.39em);
+}
+#touch-pad [data-pad='crouch'] {
+  inset-inline-end: calc(var(--edge) + 0.28em);
+  bottom: var(--floor);
+}
+#touch-pad [data-pad='reload'] {
+  inset-inline-end: calc(var(--edge) + 2.67em);
+  bottom: calc(var(--floor) + 0.34em);
+}
+#touch-pad [data-pad='swap'] {
+  inset-inline-end: calc(var(--edge) + 2.9em);
+  bottom: calc(var(--floor) + 1.77em);
+}
+#touch-pad button.held,
+#touch-pad .stick.running {
+  background: var(--volt);
+  border-color: var(--volt);
+  color: var(--volt-ink);
+  box-shadow:
+    0 0 16px rgba(217, 255, 46, 0.55),
+    inset 0 0 0 3px rgba(7, 10, 15, 0.28);
+}
+#touch-pad .stick {
+  left: 15%;
+  top: 66%;
+  transform: translate(-50%, -50%);
+  width: clamp(86px, 2.28em, 154px);
+  height: auto;
+  aspect-ratio: 1;
+  background: radial-gradient(circle, rgba(20, 48, 92, 0.42) 34%, rgba(13, 30, 62, 0.74));
+  border-color: rgba(190, 228, 255, 0.64);
+}
+#touch-pad.southpaw .stick {
+  left: 85%;
+}
+.stick i {
+  width: 44%;
+  aspect-ratio: 1;
+  background: rgba(242, 246, 252, 0.85);
+  box-shadow: 0 0 0 4px rgba(5, 7, 11, 0.5);
+  border: 1px solid white;
+  border-radius: 50%;
+}
+.stick b {
+  position: absolute;
+  bottom: 105%;
+  color: var(--ink-ceramic);
+  text-shadow: 0 1px 4px #000;
+  font: 700 12px var(--display);
+  letter-spacing: 0.08em;
+}
+.stick b::before {
+  content: '';
+  display: block;
+  margin: 0 auto 1px;
+  width: 9px;
+  height: 9px;
+  transform: rotate(45deg);
+  border: solid currentColor;
+  border-width: 3px 0 0 3px;
+  filter: drop-shadow(1px 1px 2px #000);
+}
+.stick.running b {
+  color: var(--volt);
+}
+#hud.dead #touch-pad [data-pad='menu'],
+#hud.dead #touch-pad [data-pad='full'] {
+  visibility: visible;
+}
+.touch-playing .hud-top {
+  padding: max(8px, env(safe-area-inset-top)) max(9px, env(safe-area-inset-right)) 8px max(9px, env(safe-area-inset-left));
+}
+.touch-playing .match-score {
+  top: max(8px, env(safe-area-inset-top));
+}
+.touch-playing .minimap-wrap canvas {
+  width: min(19vh, 17vw);
+  height: min(19vh, 17vw);
+}
+.touch-playing .hud-right {
+  margin-top: max(56px, 10vh);
+}
+.touch-playing .feed-item {
+  font-size: 9px;
+}
+.touch-playing #fps,
+.touch-playing .bottom-help,
+.touch-playing .health-label,
+.touch-playing .vital-sub,
+.touch-playing .weapon-slot > span,
+.touch-playing #hud-map,
+.touch-playing .ability-dock,
+.touch-playing .visor-frame {
+  display: none;
+}
+#hud.touch-playing .hud-bottom {
+  z-index: 12;
+  bottom: max(8px, env(safe-area-inset-bottom));
+  left: max(8px, env(safe-area-inset-left), 1.5vw);
+  right: max(8px, env(safe-area-inset-right), 1.5vw);
+  gap: 6px;
+  pointer-events: none;
+}
+.touch-playing .vitals,
+.touch-playing .ammo-panel {
+  padding: 4px 8px;
+  width: clamp(78px, 12.6vw, 138px);
+  height: 44px;
+  flex-shrink: 0;
+  transform: none !important;
+}
+.touch-playing .minimap-wrap {
+  transform: none !important;
+}
+.touch-playing .ammo b,
+.touch-playing .health-value strong {
+  font-size: 23px;
+}
+.touch-playing .health-value {
+  margin: 0;
+}
+.touch-playing .ammo {
+  gap: 4px;
+}
+.touch-playing .ammo span,
+.touch-playing #weapon-name {
+  font-size: 11px;
+}
+.touch-playing #reload-indicator {
+  display: none;
+}
+.touch-playing .weapon-slots {
+  display: flex;
+  justify-content: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.touch-playing .weapon-slot {
+  display: grid;
+  place-items: center;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 64px;
+  width: auto;
+  height: clamp(38px, 10vh, 52px);
+  padding: 3px;
+}
+.touch-playing .weapon-slot .gun-icon {
+  margin: 0;
+  width: 92%;
+  height: 100%;
+}
+.touch-playing #learn:not([hidden]) {
+  bottom: max(60px, 14%);
+  gap: 1em;
+  font-size: 10px;
+}
+.touch-playing #learn b {
+  display: none;
+}
+.pad-help p {
+  line-height: 1.45;
+  margin: 0.7em 0;
+}
+.pad-help b {
+  color: var(--volt);
+  margin-right: 0.4em;
+}
+.touch-ui .modal :is(select, button, input[type='range']) {
+  min-height: 38px;
+}
+@media (max-width: 540px) {
+  #touch-pad {
+    --floor: 116px;
+    font-size: calc(clamp(38px, 11vw, 50px) * var(--pad-scale));
+  }
+  #touch-pad .stick {
+    top: 75%;
+    left: 19%;
+  }
+  #touch-pad.southpaw .stick {
+    left: 81%;
+  }
+  #touch-pad [data-pad='alt'] {
+    top: 44%;
+    inset-inline-start: 8%;
+  }
+  /* Full-width 8-column grid guarantees ALL 8 weapons fit on 320px–540px portrait screens */
+  .touch-playing .weapon-slots {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    width: 100%;
+    gap: 2px;
+    margin: 0;
+  }
+  .touch-playing .weapon-slot {
+    width: auto;
+    max-width: none;
+    min-width: 0;
+    height: 42px;
+    padding: 3px 2px;
+  }
+  .touch-playing .vitals,
+  .touch-playing .ammo-panel {
+    position: absolute;
+    bottom: 50px;
+    width: 104px;
+  }
+  .touch-playing .ammo-panel {
+    right: 0;
+  }
+  .touch-playing #learn:not([hidden]) {
+    bottom: auto;
+    top: 18%;
+  }
+  .touch-playing .hud-top .match-score {
+    font-size: 5px;
+  }
+  .touch-playing .hud-top .score-line {
+    gap: 1.3em;
+    padding: 0.8em 1.6em;
+  }
+}
+/* Keep landscape drawing buffer inside visual viewport on rotation. */
+.touch-ui #viewport,
+.touch-ui #hud {
+  overflow: hidden;
+}
+.touch-ui #viewport canvas {
+  width: 100% !important;
+  height: 100% !important;
+}
+.touch-ui #app {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+#touch-pad .gun-icon {
+  width: 84%;
+  height: 80%;
+  stroke-width: 4;
+  fill: rgba(217, 255, 46, 0.22);
+}
+#touch-pad button.low-ammo {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+#touch-pad button.loading::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background: conic-gradient(var(--volt) var(--fill), transparent 0);
+  mask: radial-gradient(closest-side, transparent calc(100% - 3px), black calc(100% - 2px));
+}
+.touch-ui footer button {
+  min-height: 36px;
+}
+.touch-ui footer {
+  bottom: max(4px, calc(3.4vh - 10px));
+}
+.touch-ui .menu nav button {
+  min-height: 34px;
+}
+@media (max-height: 390px) and (orientation: landscape) {
+  #touch-pad [data-pad='aim'] {
+    bottom: min(calc(var(--floor) + 2.62em), calc(100vh - 70px - 1em));
+  }
+}
+@media (max-width: 365px) and (orientation: portrait) {
+  #touch-pad {
+    font-size: min(39px, calc(38px * var(--pad-scale)));
+  }
+  #touch-pad .stick {
+    left: 17%;
+  }
+  #touch-pad.southpaw .stick {
+    left: 83%;
+  }
+  #touch-pad [data-pad='menu'],
+  #touch-pad [data-pad='scores'] {
+    top: 8px;
+  }
+  #touch-pad [data-pad='scores'] {
+    top: 50px;
+    right: var(--edge);
+  }
+  #touch-pad [data-pad='full'] {
+    top: 92px;
+    right: var(--edge);
+  }
+  .touch-playing .hud-right {
+    margin-top: 132px;
+  }
+}

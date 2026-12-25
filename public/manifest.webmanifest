@@ -1,0 +1,19 @@
+{
+  "name": "Gridlash — Combat Simulation",
+  "short_name": "Gridlash",
+  "description": "Fast 3D arena FPS with solo modes and online multiplayer.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#080b10",
+  "theme_color": "#080b10",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

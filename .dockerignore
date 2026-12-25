@@ -1,0 +1,12 @@
+*
+!package.json
+!package-lock.json
+!src
+!src/maps.js
+!src/config.js
+!server
+!server/index.js
+!src/stations.js
+!src/surfaces.js
+
+!src/roomEngine.js
