@@ -109,3 +109,37 @@ test('createRelayBatcher enforces minIntervalMs, coalesces volatile frames, and 
 
   batcher.dispose();
 });
+
+test('createRelayBatcher with allowUrgent flushes critical events immediately while pacing volatile updates', async () => {
+  const flushes = [];
+  let t = 1000;
+  const batcher = createRelayBatcher({
+    minIntervalMs: 50,
+    allowUrgent: true,
+    minUrgentMs: 12,
+    now: () => t,
+    onFlush: (batch) => flushes.push({ t, ...batch }),
+  });
+
+  // First volatile flushes immediately
+  batcher.setVolatile('s1');
+  assert.equal(flushes.length, 1);
+
+  // Second volatile within 50ms is held back
+  t = 1015;
+  batcher.setVolatile('s2');
+  assert.equal(flushes.length, 1);
+
+  // Urgent reliable event after minUrgentMs (15ms >= 12ms) flushes IMMEDIATELY and piggybacks s2!
+  batcher.pushEvent('shoot-1');
+  assert.equal(flushes.length, 2);
+  assert.equal(flushes[1].volatile, 's2');
+  assert.deepEqual(flushes[1].events, ['shoot-1']);
+
+  // Another volatile right after is still paced at 50ms
+  t = 1020;
+  batcher.setVolatile('s3');
+  assert.equal(flushes.length, 2);
+
+  batcher.dispose();
+});

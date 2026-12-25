@@ -1408,7 +1408,14 @@ function lobby() {
     $('copy-id').onclick = pairPlayer;
   }
   $('leave').onclick = home;
-  const relayTag = net.peer && !net.socket?.lan && net.transport === 'relay' ? ' · Cloud relay' : '';
+  const relayTag =
+    net.peer && !net.socket?.lan
+      ? net.transport === 'relay'
+        ? ' · Fast relay'
+        : net.transport === 'p2p'
+          ? ' · Direct P2P'
+          : ''
+      : '';
   $('room-status').textContent =
     (!valid
       ? r.ffa

@@ -94,6 +94,11 @@ export function createUI() {
  <section id="mp-screen" aria-label="Multiplayer" hidden></section>
  <div id="hud" class="hidden"><div class="visor-frame" aria-hidden="true"></div><div class="hud-top"><div class="minimap-wrap"><canvas id="minimap" width="180" height="180"></canvas><span id="hud-map">GRID / 01</span></div><div class="match-score"><div class="score-line"><span class="blue-score" id="blue-score">00</span><div><small id="hud-mode">ELIMINATION</small><span id="match-time">05:00</span></div><span class="red-score" id="red-score">00</span></div><div id="match-goal">FIRST TO 40</div><div id="chain" hidden><i></i></div></div><div class="hud-right"><div class="hud-telemetry"><span id="net-stat" hidden><i></i><b>-- MS</b></span><span id="fps">60 FPS</span></div><div id="killfeed"></div></div></div>
  <div id="crosshair"><i></i><i></i><i></i><i></i><b></b><span class="charge-bar"><i></i></span></div><div id="scope" class="hidden"><div class="scope-lines"></div><div class="scope-dot"></div></div><div id="hit-marker" aria-hidden="true"><svg viewBox="-32 -32 64 64" fill="none" stroke="currentColor">
+ <g stroke="#05070b" stroke-width="5.2" stroke-linecap="square">
+  <path d="M-8 -8l-8 -8M8 -8l8 -8M-8 8l-8 8M8 8l8 8"/>
+  <path class="head-ring" stroke-width="4.2" d="M0 -14L14 0L0 14L-14 0Z"/>
+  <path class="fatal" stroke-width="4.4" d="M-18 -25h-7v7M18 -25h7v7M-18 25h-7v-7M18 25h7v-7"/>
+ </g>
  <path stroke-width="3" d="M-8 -8l-8 -8M8 -8l8 -8M-8 8l-8 8M8 8l8 8"/>
  <path class="head-ring" stroke-width="2" d="M0 -14L14 0L0 14L-14 0Z"/>
  <path class="fatal" stroke-width="2.2" d="M-18 -25h-7v7M18 -25h7v7M-18 25h-7v-7M18 25h7v-7"/>

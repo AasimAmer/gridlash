@@ -340,7 +340,8 @@ void main() {
 export class PostFX {
   constructor(gl, initialMode = 'high', perf = null) {
     this.gl = gl;
-    this.useMsaa = perf ? !!perf.useFboMsaa : true;
+    this.fboSamples = perf?.fboSamples ?? (perf ? (perf.useFboMsaa ? 2 : 0) : 2);
+    this.useMsaa = this.fboSamples > 0;
     // Verify HalfFloat render targets are supported (standard in WebGL 2 Safari & Chrome).
     this.supported =
       gl.capabilities.isWebGL2 &&
@@ -508,12 +509,11 @@ export class PostFX {
       depthBuffer: false,
       stencilBuffer: false,
     };
-    const pr = this.gl.getPixelRatio();
     const isLite = this.mode === 'lite';
     this.sceneRT = new T.WebGLRenderTarget(w, h, {
       ...opts,
       depthBuffer: true,
-      samples: this.useMsaa ? (isLite ? 2 : pr > 1.75 ? 2 : 4) : 0,
+      samples: this.fboSamples,
     });
     this.compMat.uniforms.uFxaa.value = this.useMsaa ? 0 : 1;
 

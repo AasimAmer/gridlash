@@ -1,10 +1,8 @@
-// Verified-live public STUN servers (PeerJS 1.5.5 defaults reference dead TURN hosts).
+// Two fast global anycast STUN servers avoid Chromium's >=5 server discovery throttle
+// and prevent Symmetric NAT from emitting 5x dead IPv4 srflx ports on Android.
 export const STUN_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun2.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
-  { urls: 'stun:stun.nextcloud.com:443' },
 ];
 
 function extraIceServers() {

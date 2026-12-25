@@ -846,19 +846,16 @@ footer svg {
     animation: guide 6s both;
   }
 }
-/* Gentle 3D pilot-visor cant & clamped velocity inertia on desktop */
+/* Gentle 3D pilot-visor cant on desktop (dynamic parallax set directly on these 3 elements in hud.js) */
 @media (min-width: 960px) and (pointer: fine) {
   #hud:not(.dead) .minimap-wrap {
-    transform: perspective(900px) rotateY(5deg)
-      translate3d(var(--hud-x, 0px), var(--hud-y, 0px), 0);
+    transform: perspective(900px) rotateY(5deg);
   }
   #hud:not(.dead) .vitals {
-    transform: perspective(900px) rotateY(6deg)
-      translate3d(var(--hud-x, 0px), var(--hud-y, 0px), 0);
+    transform: perspective(900px) rotateY(6deg);
   }
   #hud:not(.dead) .ammo-panel {
-    transform: perspective(900px) rotateY(-6deg)
-      translate3d(var(--hud-x, 0px), var(--hud-y, 0px), 0);
+    transform: perspective(900px) rotateY(-6deg);
   }
 }
 #reload-progress {
@@ -905,13 +902,11 @@ footer svg {
   mask-image: radial-gradient(circle, transparent 66%, black 67%);
   opacity: 0;
 }
-/* Surgical fixed-precision crosshair — NO dynamic expanding bloom */
-#crosshair {
-  filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1.4px rgba(0, 0, 0, 0.9));
-}
+/* Surgical fixed-precision crosshair — NO dynamic expanding bloom, zero filter passes */
 #crosshair i {
   opacity: calc(1 - var(--aim, 0));
   background: #f2f6fc;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.85);
 }
 #crosshair b {
   border-radius: 50%;
@@ -958,6 +953,7 @@ footer svg {
   height: 3px;
   background: rgba(7, 10, 15, 0.76);
   border: 1px solid rgba(54, 232, 255, 0.42);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.78);
   opacity: clamp(0, calc((var(--charge, 0) - 0.01) * 8), 1);
   pointer-events: none;
   transition: opacity 0.08s linear;

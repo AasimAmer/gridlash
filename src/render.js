@@ -356,6 +356,8 @@ function batchMap(group) {
     mesh.castShadow = first.castShadow;
     mesh.receiveShadow = first.receiveShadow;
     mesh.renderOrder = first.renderOrder;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     group.add(mesh);
     objects.forEach((o) => {
       o.removeFromParent();
@@ -557,6 +559,8 @@ function sky(id, sunPos, skyW = 2048, skyH = 1024) {
     new T.SphereGeometry(130, segsW, segsH),
     new T.MeshBasicMaterial({ map: t, side: T.BackSide, fog: false, depthWrite: false }),
   );
+  dome.matrixAutoUpdate = false;
+  dome.updateMatrix();
 
   // HDR optical solar corona disc triggers gentle realistic sky bloom when looking toward the sun!
   const theme = ARENA_THEMES[id];
@@ -885,13 +889,11 @@ export class ArenaView {
   level(id, quality = 'low') {
     this.clear();
     const nextPreset = qualityPreset(quality);
-    const effAnisotropy = this.perf?.isMobile
-      ? Math.min(nextPreset.anisotropy, this.perf.maxAnisotropy)
-      : nextPreset.anisotropy;
+    const effAnisotropy = Math.min(nextPreset.anisotropy, this.perf?.maxAnisotropy ?? nextPreset.anisotropy);
     const effShadowSize =
-      this.perf?.isMobile && nextPreset.shadowSize > this.perf.mobileShadowCap
-        ? this.perf.mobileShadowCap
-        : nextPreset.shadowSize;
+      nextPreset.shadowSize > 0
+        ? Math.min(nextPreset.shadowSize, this.perf?.shadowCap ?? this.perf?.mobileShadowCap ?? nextPreset.shadowSize)
+        : 0;
     const qualityChanged = this.quality !== nextPreset.id;
     const needMapRebuild =
       id !== this.mapId ||
@@ -1222,7 +1224,11 @@ export class ArenaView {
         this.shadowDirty = true;
       }
       this.shadowAccum = (this.shadowAccum || 0) + dt;
-      const minInterval = preset.shadowUpdateRate > 1 ? 1 / 30 : 1 / 60;
+      const minInterval = this.shadowDirty
+        ? preset.shadowUpdateRate > 1
+          ? 1 / 30
+          : 1 / 60
+        : 1 / 30;
       const hasActor = actors.length > 0;
       if (this.shadowAccum >= minInterval && (this.shadowDirty || hasActor)) {
         this.shadowAccum = 0;

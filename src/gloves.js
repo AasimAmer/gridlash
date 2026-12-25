@@ -27,6 +27,7 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { suits } from './armor.js';
 import { palette, box, oval, pivot, plate, rod, limb } from './geometry.js';
+import { setMappedWeaponDetailMaps } from './batching.js';
 
 const { silver, ceramic } = palette;
 const { trim: blueTrim, highlight: blueHighlight } = suits.blue;
@@ -291,6 +292,7 @@ export function setGloveMaterialQuality(usePhysical = true, useMaps = true) {
     }
   }
   const wMap = useMaps ? weaveBump : null;
+  setMappedWeaponDetailMaps(useMaps);
   for (const m of [weave, weaveDark, rubberPad]) {
     if (m.normalMap !== wMap) {
       m.normalMap = wMap;

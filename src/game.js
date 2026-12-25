@@ -102,6 +102,8 @@ export class Game {
     this.mpRound = this.online && mode === 'survival' ? room.round || 1 : 0;
     this.scores = room?.scores ? { ...room.scores } : { blue: 0, red: 0 };
     this.interpDelay = 0.068;
+    this.snapInterval = 0.033;
+    this._lastSnapRecvAt = 0;
     this.serverClock = 0;
     this.lastServerTime = 0;
     this.reconcileErr = new V();
@@ -1595,7 +1597,8 @@ export class Game {
   }
   stepRemoteActors(dt) {
     this.serverClock += dt;
-    const targetDelay = clamp(0.062 + ((this.net.jitter || 0) / 1000) * 1.6, 0.062, 0.145);
+    const baseDelay = Math.max(0.062, (this.snapInterval || 0.033) * 1.25);
+    const targetDelay = clamp(baseDelay + ((this.net.jitter || 0) / 1000) * 1.4, 0.062, 0.24);
     this.interpDelay = damp(this.interpDelay || 0.068, targetDelay, 4, dt);
     const renderTime = this.serverClock - this.interpDelay;
     for (const actor of this.actors) {
@@ -1670,8 +1673,19 @@ export class Game {
     if (room.stationWait) this.ready = room.stationWait.map((wait) => this.elapsed + wait);
     if (me.boost != null) p.boostUntil = this.elapsed + me.boost;
     if (me.respawnAt && room.time) p.respawn = Math.max(0, (me.respawnAt - room.time) / 1000);
-    if (me.inventory && p.reload < 0 && !p.cooldown && me.weapon === p.weapon && !this.firing)
-      p.inventory = structuredClone(me.inventory);
+    if (me.inventory && p.reload < 0 && !p.cooldown && me.weapon === p.weapon && !this.firing) {
+      if (!p.inventory) p.inventory = {};
+      for (const k in me.inventory) {
+        const src = me.inventory[k];
+        if (!src) continue;
+        if (p.inventory[k]) {
+          p.inventory[k].ammo = src.ammo;
+          p.inventory[k].reserve = src.reserve;
+        } else {
+          p.inventory[k] = { ammo: src.ammo, reserve: src.reserve };
+        }
+      }
+    }
 
     if (room.control && this.control) {
       const c = room.control;
@@ -1716,6 +1730,13 @@ export class Game {
       this.mpRound = room.round;
     }
 
+    const recvNow = performance.now();
+    if (this._lastSnapRecvAt > 0) {
+      const iv = clamp((recvNow - this._lastSnapRecvAt) / 1000, 0.025, 0.18);
+      this.snapInterval = (this.snapInterval || 0.033) * 0.8 + iv * 0.2;
+    }
+    this._lastSnapRecvAt = recvNow;
+
     let snapTime = this.serverClock;
     if (room.time) {
       if (!this.lastServerTime) {
@@ -1723,7 +1744,7 @@ export class Game {
         this.serverClock = this.interpDelay;
         snapTime = this.serverClock;
       } else {
-        const sDelta = clamp((room.time - this.lastServerTime) / 1000, 0, 0.25);
+        const sDelta = clamp((room.time - this.lastServerTime) / 1000, 0, 0.35);
         this.lastServerTime = room.time;
         const projected = Math.max(this.serverClock - 0.02, this.lastSnapTime ? this.lastSnapTime + sDelta : this.serverClock);
         snapTime = projected;
@@ -1761,7 +1782,7 @@ export class Game {
           const tail = actor.buffer[actor.buffer.length - 1];
           if (!tail || snapTime > tail.time) {
             actor.buffer.push({ time: snapTime, x: b.x, y: b.y, z: b.z, yaw: b.yaw, pitch: b.pitch });
-            if (actor.buffer.length > 8) actor.buffer.shift();
+            if (actor.buffer.length > 12) actor.buffer.shift();
           }
         }
         if (actor.target) actor.target.set(b.x, b.y, b.z);

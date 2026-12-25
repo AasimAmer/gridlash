@@ -46,9 +46,10 @@ function decodePayload(raw) {
   return null;
 }
 
-// Guard PeerJS RTCPeerConnection instances against:
-// 1. Early addIceCandidate calls before setRemoteDescription resolves (PeerJS 1.5.5 race).
-// 2. Malformed component-0 candidates emitted by Chromium when pre-pooled.
+// Guard RTCPeerConnection instances against:
+// 1. Early addIceCandidate calls before setRemoteDescription resolves (PeerJS 1.5.5 race,
+//    including when PeerJS starts setRemoteDescription before peer.on('connection') fires).
+// 2. Malformed component-0 or useless link-local fe80:: candidates.
 // 3. Individual incompatible candidate rejections aborting the whole connection.
 function patchPeerConnection(pc) {
   if (!pc || pc.__glPatched) return;
@@ -59,19 +60,54 @@ function patchPeerConnection(pc) {
   if (!origAdd || !origSetRemote) return;
 
   const queue = [];
+  let drainTimer = null;
+  let drainStart = 0;
+
+  const stopDrain = () => {
+    if (drainTimer) {
+      clearInterval(drainTimer);
+      drainTimer = null;
+    }
+  };
+
   const flush = () => {
+    if (!pc.remoteDescription) return;
     while (queue.length) {
       const cand = queue.shift();
       origAdd(cand).catch(() => {});
     }
+    stopDrain();
   };
+
+  const ensureDrain = () => {
+    if (drainTimer || !queue.length) return;
+    drainStart = Date.now();
+    drainTimer = setInterval(() => {
+      if (pc.remoteDescription) {
+        flush();
+      } else if (!queue.length || pc.signalingState === 'closed' || Date.now() - drainStart > 5000) {
+        stopDrain();
+      }
+    }, 15);
+  };
+
+  if (typeof pc.addEventListener === 'function') {
+    pc.addEventListener('signalingstatechange', () => {
+      if (pc.signalingState === 'closed') stopDrain();
+      else flush();
+    });
+  }
 
   pc.addIceCandidate = (cand) => {
     if (cand && typeof cand.candidate === 'string' && cand.candidate.length) {
       if (/^candidate:\S+\s+0\s+/i.test(cand.candidate)) return Promise.resolve();
+      if (/\bfe80:/i.test(cand.candidate)) return Promise.resolve();
     }
     if (!pc.remoteDescription) {
-      if (cand) queue.push(cand);
+      if (cand) {
+        queue.push(cand);
+        ensureDrain();
+      }
       return Promise.resolve();
     }
     return origAdd(cand).catch(() => {});
@@ -81,6 +117,96 @@ function patchPeerConnection(pc) {
     const res = await origSetRemote(desc);
     flush();
     return res;
+  };
+}
+
+function makeNativeLink(pc, onFastData) {
+  const et = new EventTarget();
+  let channel = null;
+  let fastChannel = null;
+  let closed = false;
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    try {
+      fastChannel?.close();
+    } catch {}
+    try {
+      channel?.close();
+    } catch {}
+    try {
+      pc.close();
+    } catch {}
+    et.dispatchEvent(new Event('close'));
+  };
+
+  const attach = (dc) => {
+    if (closed) {
+      try {
+        dc.close();
+      } catch {}
+      return;
+    }
+    dc.binaryType = 'arraybuffer';
+    if (dc.label === 'gridlash-v1-fast') {
+      if (fastChannel) {
+        try {
+          dc.close();
+        } catch {}
+        return;
+      }
+      fastChannel = dc;
+      dc.onclose = dc.onerror = () => {
+        if (fastChannel === dc) fastChannel = null;
+      };
+      dc.onmessage = (e) => {
+        const text = decodePayload(e.data);
+        if (onFastData) onFastData(text);
+        else et.dispatchEvent(new CustomEvent('data', { detail: text }));
+      };
+      return;
+    }
+    if (channel || dc.label !== 'gridlash-v1') {
+      try {
+        dc.close();
+      } catch {}
+      return;
+    }
+    channel = dc;
+    dc.onopen = () => et.dispatchEvent(new Event('open'));
+    dc.onclose = dc.onerror = close;
+    dc.onmessage = (e) => et.dispatchEvent(new CustomEvent('data', { detail: decodePayload(e.data) }));
+  };
+
+  return {
+    link: {
+      get dataChannel() {
+        return channel;
+      },
+      get open() {
+        return !closed && channel?.readyState === 'open';
+      },
+      on(type, fn) {
+        et.addEventListener(type, (e) => fn(e.detail));
+      },
+      emit(type, detail) {
+        et.dispatchEvent(new CustomEvent(type, { detail }));
+      },
+      send(data) {
+        if (!closed && channel?.readyState === 'open') channel.send(data);
+      },
+      sendFast(data) {
+        if (!closed && fastChannel?.readyState === 'open' && fastChannel.bufferedAmount < 16384) {
+          fastChannel.send(data);
+        } else if (!closed && channel?.readyState === 'open') {
+          channel.send(data);
+        }
+      },
+      close,
+    },
+    attach,
+    close,
   };
 }
 
@@ -243,6 +369,8 @@ export class PeerRoom extends EventTarget {
     this.links = new Set();
     this.slotsByPeer = new Map();
     this.hostRelayLinks = new Map();
+    this.hostSigPcs = new Map();
+    this.guestSigPc = null;
     this.relaySnapByBroker = new Map();
     this.monitors = new Set();
     this.touchWatchers = new Set();
@@ -375,6 +503,9 @@ export class PeerRoom extends EventTarget {
         const link = this.hostRelayLinks.get(guestId);
         if (link) link.close();
       },
+      onGuestSignal: ({ guestId, brokerId, signal }) => {
+        this.handleHostSignal(guestId, brokerId, signal);
+      },
     });
     this.relay.ready.then(() => {
       if (this.readyState === 0 && !this.engine && this.relay?.connected) {
@@ -423,9 +554,204 @@ export class PeerRoom extends EventTarget {
       });
     }
   }
+  handleHostSignal(guestId, brokerId, signal) {
+    if (this.readyState === 3 || !this.host || !globalThis.RTCPeerConnection) return;
+    if (!this.engine) this.startHost();
+    let entry = this.hostSigPcs.get(guestId);
+
+    if (signal.type === 'offer' && typeof signal.sdp === 'string') {
+      if (entry) {
+        this.hostSigPcs.delete(guestId);
+        entry.close();
+      }
+      if (this.links.size >= 10) return;
+      const pc = new RTCPeerConnection({
+        iceServers: getIceServers(false),
+        iceCandidatePoolSize: 0,
+      });
+      patchPeerConnection(pc);
+      let accepted = false;
+      let slotRef = null;
+      const wrapper = makeNativeLink(pc, (text) => {
+        if (text === '~' || !slotRef?.roomCode || !this.links.has(wrapper.link)) return;
+        if (typeof text !== 'string' || text.length > 2048) return;
+        try {
+          const { type } = JSON.parse(text);
+          if (!fastActions.has(type)) return;
+          this.engine.receive(slotRef, text);
+        } catch {}
+      });
+      const cleanup = () => {
+        if (this.hostSigPcs.get(guestId) === entry) this.hostSigPcs.delete(guestId);
+      };
+      entry = {
+        pc,
+        close: () => {
+          cleanup();
+          wrapper.close();
+        },
+      };
+      this.hostSigPcs.set(guestId, entry);
+
+      pc.onicecandidate = (e) => {
+        if (this.readyState === 3 || this.hostSigPcs.get(guestId) !== entry) return;
+        if (e.candidate) {
+          this.relay?.sendSignal(brokerId, guestId, { cand: e.candidate.toJSON() });
+        } else {
+          this.relay?.sendSignal(brokerId, guestId, { end: true });
+        }
+      };
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+          if (!accepted) entry.close();
+        }
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          if (!accepted) entry.close();
+        }
+      };
+      pc.ondatachannel = (e) => {
+        wrapper.attach(e.channel);
+        if (e.channel.label === 'gridlash-v1') {
+          e.channel.onopen = () => {
+            if (accepted || this.readyState === 3) {
+              if (this.readyState === 3) wrapper.close();
+              return;
+            }
+            accepted = true;
+            // Remove any unjoined relay placeholder for this guest before accepting native P2P.
+            const relayPlaceholder = this.hostRelayLinks.get(guestId);
+            if (relayPlaceholder && !relayPlaceholder.joined) {
+              try {
+                relayPlaceholder.close();
+              } catch {}
+            }
+            slotRef = this.accept(wrapper.link);
+            wrapper.link.emit('open');
+          };
+        }
+      };
+
+      pc.setRemoteDescription({ type: 'offer', sdp: signal.sdp })
+        .then(() => pc.createAnswer())
+        .then((ans) => pc.setLocalDescription(ans))
+        .then(() => {
+          if (this.readyState === 3 || this.hostSigPcs.get(guestId) !== entry || !pc.localDescription?.sdp) {
+            return;
+          }
+          this.relay?.sendSignal(brokerId, guestId, {
+            type: 'answer',
+            sdp: pc.localDescription.sdp,
+          });
+        })
+        .catch(() => {
+          if (!accepted) entry.close();
+        });
+      return;
+    }
+
+    if (!entry) return;
+    if (signal.cand) {
+      entry.pc.addIceCandidate(signal.cand).catch(() => {});
+    } else if (signal.end) {
+      entry.pc.addIceCandidate(null).catch(() => {});
+    }
+  }
+  tryNativeP2p(relayHandle) {
+    if (!globalThis.RTCPeerConnection || this.readyState !== 0) {
+      return Promise.resolve(null);
+    }
+    this.emitStatus('Optimizing direct P2P connection…');
+    return new Promise((resolve) => {
+      let done = false;
+      let timer = null;
+      let pc = null;
+      let wrapper = null;
+
+      const finish = (result) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (this.guestSigPc === pc) this.guestSigPc = null;
+        if (!result) {
+          try {
+            wrapper?.close();
+          } catch {}
+          try {
+            pc?.close();
+          } catch {}
+        }
+        resolve(result);
+      };
+
+      try {
+        pc = new RTCPeerConnection({
+          iceServers: getIceServers(false),
+          iceCandidatePoolSize: 0,
+        });
+        patchPeerConnection(pc);
+        this.guestSigPc = pc;
+        wrapper = makeNativeLink(pc, null);
+      } catch {
+        finish(null);
+        return;
+      }
+
+      const origOnSignal = relayHandle._onSignal;
+      relayHandle._onSignal = (sig) => {
+        if (done || !pc) {
+          origOnSignal?.(sig);
+          return;
+        }
+        if (sig.type === 'answer' && typeof sig.sdp === 'string') {
+          pc.setRemoteDescription({ type: 'answer', sdp: sig.sdp }).catch(() => finish(null));
+        } else if (sig.cand) {
+          pc.addIceCandidate(sig.cand).catch(() => {});
+        } else if (sig.end) {
+          pc.addIceCandidate(null).catch(() => {});
+        }
+      };
+
+      timer = setTimeout(() => finish(null), 3500);
+
+      pc.onicecandidate = (e) => {
+        if (done || this.readyState !== 0) return;
+        if (e.candidate) relayHandle.sendSignal({ cand: e.candidate.toJSON() });
+        else relayHandle.sendSignal({ end: true });
+      };
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') finish(null);
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') finish(null);
+      };
+
+      try {
+        const dc = pc.createDataChannel('gridlash-v1', { ordered: true });
+        const fast = pc.createDataChannel('gridlash-v1-fast', { ordered: false, maxRetransmits: 0 });
+        wrapper.attach(dc);
+        wrapper.attach(fast);
+        dc.onopen = () => {
+          if (done || this.readyState !== 0) return;
+          dc.onmessage = (e) => wrapper.link.emit('data', decodePayload(e.data));
+          finish(wrapper.link);
+        };
+        pc.createOffer()
+          .then((offer) => pc.setLocalDescription(offer))
+          .then(() => {
+            if (done || this.readyState !== 0 || !pc.localDescription?.sdp) return;
+            relayHandle.sendSignal({ type: 'offer', sdp: pc.localDescription.sdp });
+          })
+          .catch(() => finish(null));
+      } catch {
+        finish(null);
+      }
+    });
+  }
   startRelayFallback(reason) {
     if (this.readyState !== 0 || this.lan || this.host || this.transportMode !== 'connecting') return;
-    this.transportMode = 'relay';
+    this.transportMode = 'signaling';
     clearTimeout(this.p2pFallbackTimer);
     clearTimeout(this.connectRetryTimer);
     this.p2pFallbackTimer = null;
@@ -441,15 +767,19 @@ export class PeerRoom extends EventTarget {
     this.emitStatus(
       reason === 'lookup'
         ? 'Checking cloud relay for host…'
-        : 'Direct P2P blocked · Switching to cloud relay…',
+        : 'Optimizing direct P2P connection…',
     );
 
     let relayLink = null;
+    let relayHandle = null;
     connectGuestRelay({
       code: this.code,
       guestId: this.guestId,
       peerId: this.peer?.id || '',
       onStatus: (text) => this.emitStatus(text),
+      onSignal: (sig) => {
+        relayHandle?._onSignal?.(sig);
+      },
       onDownlink: ({ snap, events: evList }) => {
         if (!relayLink?.open || this.readyState === 3) return;
         if (Array.isArray(evList)) {
@@ -471,17 +801,40 @@ export class PeerRoom extends EventTarget {
         relayLink?.close();
       },
     })
-      .then((handle) => {
+      .then(async (handle) => {
         if (this.readyState !== 0) {
           handle.close();
           return;
         }
+        relayHandle = handle;
         this.guestRelay = handle;
+
+        // Phase 2: Attempt clean single-PC Native WebRTC Direct P2P over encrypted WSS before falling back.
+        if (globalThis.RTCPeerConnection) {
+          const nativeLink = await this.tryNativeP2p(handle);
+          if (this.readyState !== 0) {
+            nativeLink?.close();
+            handle.close();
+            return;
+          }
+          if (nativeLink) {
+            this.transportMode = 'p2p';
+            this.guestRelay = null;
+            handle.close();
+            this.join(nativeLink);
+            nativeLink.emit('open');
+            return;
+          }
+        }
+
+        // Phase 3: Direct P2P truly blocked — activate already-open Fast Relay immediately (0ms).
+        this.transportMode = 'relay';
+        this.emitStatus('Direct P2P blocked by network · Connected via Fast Relay');
         relayLink = makeRelayLink({
           brokerId: handle.brokerId,
           guestId: this.guestId,
           sendFn: (raw) => {
-            if (isVolatileRaw(raw)) handle.sendVolatile(raw);
+            if (raw.startsWith('{"type":"state"')) handle.sendVolatile(raw);
             else handle.sendReliable(raw);
           },
           onCloseFn: () => {
@@ -546,7 +899,7 @@ export class PeerRoom extends EventTarget {
           if (current() && this.readyState === 0 && this.transportMode === 'connecting') {
             this.startRelayFallback('timeout');
           }
-        }, 5500);
+        }, 4200);
       }
     };
     peer.on('open', () => {
@@ -823,11 +1176,15 @@ export class PeerRoom extends EventTarget {
         if (type === 'leave') return link.close();
         if (!slot.roomCode && type !== 'join' && type !== 'ping') return;
         engine.receive(slot, text);
-        if (slot.roomCode) clearTimeout(timer);
+        if (slot.roomCode) {
+          clearTimeout(timer);
+          link.joined = true;
+        }
       } catch {
         link.close();
       }
     });
+    return slot;
   }
   openGuestFast() {
     if (this.lan || this.transportMode === 'relay' || !this.peer || this.peer.destroyed || this.fastLink) return;
@@ -960,6 +1317,12 @@ export class PeerRoom extends EventTarget {
     const activeLink = this.link;
     this.link = null;
     activeLink?.close();
+    try {
+      this.guestSigPc?.close();
+    } catch {}
+    this.guestSigPc = null;
+    for (const entry of [...this.hostSigPcs.values()]) entry.close();
+    this.hostSigPcs.clear();
     this.guestRelay?.close();
     this.guestRelay = null;
     this.relay?.close();

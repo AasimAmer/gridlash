@@ -160,14 +160,22 @@ export class HUD {
     }
     this.ctx = $('minimap').getContext('2d');
     this.fovGrad = null;
+    this.sweepGrad = null;
     if (this.ctx) {
       const fov = this.ctx.createRadialGradient(0, 0, 2, 0, 0, 28);
       fov.addColorStop(0, 'rgba(217, 255, 46, 0.28)');
       fov.addColorStop(1, 'rgba(54, 232, 255, 0)');
       this.fovGrad = fov;
+      const sw = this.ctx.createRadialGradient(0, 0, 4, 0, 0, 96);
+      sw.addColorStop(0, 'rgba(66, 242, 255, 0.04)');
+      sw.addColorStop(1, 'rgba(217, 255, 46, 0.18)');
+      this.sweepGrad = sw;
     }
     this.els = {
       hud: $('hud'),
+      minimapWrap: document.querySelector('.minimap-wrap'),
+      vitals: document.querySelector('.vitals'),
+      ammoPanel: document.querySelector('.ammo-panel'),
       hpBar: $('health-bar'),
       hpGhost: $('health-ghost'),
       shieldTrack: $('shield-track'),
@@ -349,6 +357,11 @@ export class HUD {
         this.popups.length = 0;
       }
       if (!dead) this.hurtTime = 0;
+      else if (this.els) {
+        if (this.els.minimapWrap) this.els.minimapWrap.style.transform = '';
+        if (this.els.vitals) this.els.vitals.style.transform = '';
+        if (this.els.ammoPanel) this.els.ammoPanel.style.transform = '';
+      }
     }
     if (!dead) return;
     this.put('eliminator', p.death?.killer || 'Opponent');
@@ -396,11 +409,11 @@ export class HUD {
       c.moveTo(0, 0);
       c.arc(0, 0, 96, -0.52, 0);
       c.closePath();
-      const grad = c.createRadialGradient(0, 0, 4, 0, 0, 96);
-      grad.addColorStop(0, 'rgba(66, 242, 255, 0.04)');
-      grad.addColorStop(1, 'rgba(217, 255, 46, 0.18)');
-      c.fillStyle = grad;
-      c.fill();
+      const grad = this.sweepGrad;
+      if (grad) {
+        c.fillStyle = grad;
+        c.fill();
+      }
       c.strokeStyle = 'rgba(217, 255, 46, 0.45)';
       c.lineWidth = 1;
       c.beginPath();
@@ -515,13 +528,14 @@ export class HUD {
         if (netStat) {
           netStat.hidden = false;
           const rtt = game.net?.rtt;
+          const isRelay = game.net?.transport === 'relay';
           if (rtt == null) {
             netStat.className = '';
-            netStat.lastElementChild.textContent = '-- MS';
+            netStat.lastElementChild.textContent = isRelay ? 'RELAY --' : '-- MS';
           } else {
             const ms = Math.round(rtt);
-            netStat.className = ms < 65 ? 'good' : ms < 130 ? 'fair' : 'poor';
-            netStat.lastElementChild.textContent = ms + ' MS';
+            netStat.className = ms < 65 ? 'good' : ms < 170 ? 'fair' : 'poor';
+            netStat.lastElementChild.textContent = (isRelay ? 'RELAY ' : '') + ms + ' MS';
           }
         }
       }
@@ -530,7 +544,7 @@ export class HUD {
     }
     if (elapsed >= this.nextRadar) {
       this.radar(p, actors, game);
-      this.nextRadar = elapsed + (this.touch ? 0.125 : 0.08);
+      this.nextRadar = elapsed + (this.touch ? 0.14 : 0.1);
     }
     const team = p.team,
       other = team === 'blue' ? 'red' : 'blue';
@@ -696,19 +710,29 @@ export class HUD {
     setCls('over', hudEl, 'overcharged', shHp > 0);
     setCls('lowA', hudEl, 'low-ammo', !!spec.mag && inv.ammo > 0 && inv.ammo <= Math.ceil(spec.mag * 0.25));
     setCls('empA', hudEl, 'empty-ammo', !!spec.mag && inv.ammo === 0);
-    if (!this.reduced && !this.touch) {
-      const targetX = Math.max(-3, Math.min(3, -(p.vel?.x || 0) * 0.28));
-      const targetY = Math.max(-3, Math.min(3, (p.recoil || 0) * 3.2 - (p.vel?.y || 0) * 0.16));
-      const k = 1 - Math.exp(-dt * 12);
-      this.hudX += (targetX - this.hudX) * k;
-      this.hudY += (targetY - this.hudY) * k;
-      const hx = Math.round(this.hudX * 5) / 5;
-      const hy = Math.round(this.hudY * 5) / 5;
-      if (Math.abs(hx - (this.lastHudX || 0)) >= 0.2 || Math.abs(hy - (this.lastHudY || 0)) >= 0.2) {
-        this.lastHudX = hx;
-        this.lastHudY = hy;
-        hudEl.style.setProperty('--hud-x', hx + 'px');
-        hudEl.style.setProperty('--hud-y', hy + 'px');
+    if (!this.reduced && !this.touch && !this.dead) {
+      if (innerWidth >= 960) {
+        const targetX = Math.max(-3, Math.min(3, -(p.vel?.x || 0) * 0.28));
+        const targetY = Math.max(-3, Math.min(3, (p.recoil || 0) * 3.2 - (p.vel?.y || 0) * 0.16));
+        const k = 1 - Math.exp(-dt * 12);
+        this.hudX += (targetX - this.hudX) * k;
+        this.hudY += (targetY - this.hudY) * k;
+        const hx = Math.round(this.hudX * 5) / 5;
+        const hy = Math.round(this.hudY * 5) / 5;
+        if (Math.abs(hx - (this.lastHudX || 0)) >= 0.2 || Math.abs(hy - (this.lastHudY || 0)) >= 0.2) {
+          this.lastHudX = hx;
+          this.lastHudY = hy;
+          const tail = `translate3d(${hx}px,${hy}px,0)`;
+          if (els.minimapWrap) els.minimapWrap.style.transform = `perspective(900px) rotateY(5deg) ${tail}`;
+          if (els.vitals) els.vitals.style.transform = `perspective(900px) rotateY(6deg) ${tail}`;
+          if (els.ammoPanel) els.ammoPanel.style.transform = `perspective(900px) rotateY(-6deg) ${tail}`;
+        }
+      } else if (this.lastHudX || this.lastHudY) {
+        this.lastHudX = 0;
+        this.lastHudY = 0;
+        if (els.minimapWrap) els.minimapWrap.style.transform = '';
+        if (els.vitals) els.vitals.style.transform = '';
+        if (els.ammoPanel) els.ammoPanel.style.transform = '';
       }
     }
     const shTrack = els.shieldTrack || $('shield-track');

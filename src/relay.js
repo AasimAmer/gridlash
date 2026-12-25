@@ -3,10 +3,23 @@
 // CGNAT, or cross-OS mDNS boundaries. Direct LAN never imports or opens a relay.
 
 export const RELAY_BROKERS = [
-  { id: 'emqx', url: 'wss://broker.emqx.io:8084/mqtt', protocols: ['mqtt'] },
   // CRITICAL: Omit subprotocol for HiveMQ — Chrome times out if ['mqtt'] is passed,
   // while omitting it works reliably on both Chromium and WebKit.
-  { id: 'hivemq', url: 'wss://broker.hivemq.com:8884/mqtt', protocols: undefined },
+  // HiveMQ handles 20 Hz bidirectional traffic with 100% delivery & lower RTT than EMQX.
+  {
+    id: 'hivemq',
+    url: 'wss://broker.hivemq.com:8884/mqtt',
+    protocols: undefined,
+    minIntervalMs: 50,
+    allowUrgent: true,
+  },
+  {
+    id: 'emqx',
+    url: 'wss://broker.emqx.io:8084/mqtt',
+    protocols: ['mqtt'],
+    minIntervalMs: 115,
+    allowUrgent: false,
+  },
 ];
 
 const textEnc = new TextEncoder();
@@ -237,7 +250,13 @@ export async function deriveRoomCrypto(code) {
 
 // --- Token-bucket batcher (keeps EMQX traffic safely under 10 msg/sec/client) ---
 
-export function createRelayBatcher({ minIntervalMs = 115, onFlush, now = () => Date.now() }) {
+export function createRelayBatcher({
+  minIntervalMs = 115,
+  allowUrgent = false,
+  minUrgentMs = 12,
+  onFlush,
+  now = () => Date.now(),
+}) {
   let lastFlush = -Infinity;
   let timer = null;
   let hasVolatile = false;
@@ -261,13 +280,20 @@ export function createRelayBatcher({ minIntervalMs = 115, onFlush, now = () => D
     onFlush({ volatile: vol, events: evs });
   };
 
-  const schedule = () => {
-    if (disposed || timer) return;
+  const schedule = (urgent = false) => {
+    if (disposed) return;
     const elapsed = now() - lastFlush;
-    if (elapsed >= minIntervalMs) {
+    const gap = urgent && allowUrgent ? minUrgentMs : minIntervalMs;
+    if (elapsed >= gap) {
       flush();
-    } else {
-      timer = setTimeout(flush, Math.max(1, minIntervalMs - elapsed));
+    } else if (urgent && allowUrgent) {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      timer = setTimeout(flush, Math.max(1, gap - elapsed));
+    } else if (!timer) {
+      timer = setTimeout(flush, Math.max(1, gap - elapsed));
     }
   };
 
@@ -276,12 +302,12 @@ export function createRelayBatcher({ minIntervalMs = 115, onFlush, now = () => D
       if (disposed) return;
       hasVolatile = true;
       pendingVolatile = val;
-      schedule();
+      schedule(false);
     },
     pushEvent(ev) {
       if (disposed) return;
       pendingEvents.push(ev);
-      schedule();
+      schedule(true);
     },
     flush,
     clear() {
@@ -438,7 +464,7 @@ function openMqttSocket({ broker, subscribeTopic, timeoutMs = 4500, onMessage, o
 
 // --- Host Relay Adapter ---
 
-export function openHostRelay({ code, sessionId, onGuestHello, onGuestMessage, onGuestBye }) {
+export function openHostRelay({ code, sessionId, onGuestHello, onGuestMessage, onGuestBye, onGuestSignal }) {
   let closed = false;
   let resolveReady;
   let readyResolved = false;
@@ -478,7 +504,8 @@ export function openHostRelay({ code, sessionId, onGuestHello, onGuestMessage, o
     const existing = brokers.get(spec.id);
     if (existing) return existing;
     const batcher = createRelayBatcher({
-      minIntervalMs: 115,
+      minIntervalMs: spec.minIntervalMs ?? 115,
+      allowUrgent: !!spec.allowUrgent,
       onFlush({ volatile, events }) {
         const entry = brokers.get(spec.id);
         if (closed || !entry?.sock?.open) return;
@@ -534,6 +561,20 @@ export function openHostRelay({ code, sessionId, onGuestHello, onGuestMessage, o
             events: Array.isArray(m.ev) ? m.ev : undefined,
             brokerId: spec.id,
           });
+        } else if (
+          m.op === 'sig' &&
+          m.s === sessionId &&
+          typeof m.g === 'string' &&
+          m.g.length <= 48 &&
+          m.d &&
+          typeof m.d === 'object'
+        ) {
+          guestBroker.set(m.g, spec.id);
+          onGuestSignal?.({
+            guestId: m.g,
+            brokerId: spec.id,
+            signal: m.d,
+          });
         } else if (m.op === 'bye' && m.s === sessionId && typeof m.g === 'string') {
           guestBroker.delete(m.g);
           onGuestBye?.({ guestId: m.g, brokerId: spec.id });
@@ -570,6 +611,9 @@ export function openHostRelay({ code, sessionId, onGuestHello, onGuestMessage, o
     },
     sendControl(brokerId, msg) {
       publishSealed(brokerId, msg);
+    },
+    sendSignal(brokerId, guestId, signal) {
+      publishSealed(brokerId, { op: 'sig', g: guestId, s: sessionId, d: signal });
     },
     queueDownlink(brokerId, { snap, event }) {
       const entry = brokers.get(brokerId);
@@ -622,7 +666,16 @@ export function openHostRelay({ code, sessionId, onGuestHello, onGuestMessage, o
 
 // --- Guest Relay Adapter ---
 
-export async function connectGuestRelay({ code, guestId, peerId, onStatus, onDownlink, onHostBye, onClose }) {
+export async function connectGuestRelay({
+  code,
+  guestId,
+  peerId,
+  onStatus,
+  onDownlink,
+  onHostBye,
+  onClose,
+  onSignal,
+}) {
   const cryptoCtx = await deriveRoomCrypto(code);
   let cancelled = false;
   let activeSock = null;
@@ -648,7 +701,8 @@ export async function connectGuestRelay({ code, guestId, peerId, onStatus, onDow
     activeSock = sock;
     sessionId = boundSession;
     batcher = createRelayBatcher({
-      minIntervalMs: 115,
+      minIntervalMs: broker.minIntervalMs ?? 115,
+      allowUrgent: !!broker.allowUrgent,
       onFlush({ volatile, events }) {
         if (cancelled || !activeSock?.open) return;
         const msg = { op: 'ul', s: sessionId, f: guestId };
@@ -668,6 +722,11 @@ export async function connectGuestRelay({ code, guestId, peerId, onStatus, onDow
       },
       sendReliable(raw) {
         if (!cancelled) batcher.pushEvent(raw);
+      },
+      sendSignal(signal) {
+        if (!cancelled && activeSock?.open) {
+          publishHost(activeSock, { op: 'sig', g: guestId, s: sessionId, d: signal });
+        }
       },
       reconnect() {
         if (cancelled || activeSock?.open || reconnecting) return;
@@ -796,7 +855,9 @@ export async function connectGuestRelay({ code, guestId, peerId, onStatus, onDow
               const msg = await cryptoCtx.open(p2);
               if (cancelled || !msg || msg.s !== sessionId) return;
               if (msg.op === 'dl') onDownlink?.({ snap: msg.snap, events: msg.ev });
-              else if (msg.op === 'host_bye') {
+              else if (msg.op === 'sig' && msg.g === guestId && msg.d && typeof msg.d === 'object') {
+                onSignal?.(msg.d);
+              } else if (msg.op === 'host_bye') {
                 cancelled = true;
                 clearTimeout(reconnectTimer);
                 batcher?.dispose();

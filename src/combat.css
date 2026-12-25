@@ -3,7 +3,6 @@
 #hit-marker {
   color: #f2f6fc;
   transition: none;
-  filter: drop-shadow(0 0 1.6px #000) drop-shadow(0 0 2px #000);
 }
 #hit-marker svg {
   display: block;
@@ -18,15 +17,12 @@
 }
 #hit-marker.confirmed {
   color: var(--crimson);
-  filter: drop-shadow(0 0 2px #260008) drop-shadow(0 0 5px rgba(255, 46, 84, 0.85));
 }
 #hit-marker.head {
   color: var(--amber);
-  filter: drop-shadow(0 0 2px #2e1500) drop-shadow(0 0 5px rgba(255, 184, 46, 0.85));
 }
 #hit-marker.head.confirmed {
   color: var(--volt);
-  filter: drop-shadow(0 0 2px #141a00) drop-shadow(0 0 6px rgba(217, 255, 46, 0.9));
 }
 #dmg-popups {
   position: absolute;

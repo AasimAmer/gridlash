@@ -5,7 +5,7 @@ import { getMapPhysics } from '../src/maps.js';
 
 const MAP_IDS = ['grid', 'relay', 'foundry', 'citadel'];
 const MAX_PLAYERS = 8;
-const HISTORY_CAP = 18;
+const HISTORY_CAP = 24;
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const vector = (v) => (Array.isArray(v) ? v : [v?.x, v?.y, v?.z]);
@@ -499,8 +499,8 @@ export function createRoomEngine(options = {}) {
     send(p.ws, 'ammo', { weapon, ...p.inventory[weapon], reloadingUntil: p.reloadingUntil });
 
     const rtt = clamp(p.rtt || 0, 0, 250);
-    const interpMs = clamp(finite(data.interpMs) ? data.interpMs : 0, 0, 120);
-    const rewindMs = clamp(rtt * 0.5 + interpMs, 0, 250);
+    const interpMs = clamp(finite(data.interpMs) ? data.interpMs : 0, 0, 220);
+    const rewindMs = clamp(rtt * 0.5 + interpMs, 0, 340);
     const rewindTime = now - rewindMs;
     const power = spec.pierce ? clamp(finite(data.power) ? data.power : 1, 0.85, 1.25) : 1;
     const choke = spec.pellets ? clamp(finite(data.choke) ? data.choke : 0, 0, 1) : 0;

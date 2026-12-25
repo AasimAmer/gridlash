@@ -150,5 +150,46 @@ test('detectPlatformPerf disables FBO MSAA on Android while preserving it on iOS
   });
   assert.equal(desktop.isMobile, false);
   assert.equal(desktop.useFboMsaa, true);
+  assert.equal(desktop.fboSamples, 2);
   assert.equal(desktop.maxAnisotropy, 8);
+
+  const winUhd = detectPlatformPerf(null, {
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0 Safari/537.36',
+    gpuRenderer: 'ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0)',
+  });
+  assert.equal(winUhd.isWindows, true);
+  assert.equal(winUhd.isWeakIntegratedGpu, true);
+  assert.equal(winUhd.useFboMsaa, false);
+  assert.equal(winUhd.fboSamples, 0);
+  assert.equal(winUhd.shadowCap, 1536);
+
+  const winRtx = detectPlatformPerf(null, {
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0 Safari/537.36',
+    gpuRenderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0)',
+  });
+  assert.equal(winRtx.isDiscreteGpu, true);
+  assert.equal(winRtx.useFboMsaa, true);
+  assert.equal(winRtx.fboSamples, 2);
+  assert.equal(winRtx.shadowCap, 2048);
+});
+
+test('skinActor enables frustum culling with fixed bounding spheres and overlay draw calls stay lean', () => {
+  const model = batchActor(createCharacter('blue', 0), 0);
+  attachActorLOD(model, 'blue', createCharacter);
+  skinActor(model);
+  assert.equal(model.userData.armorSkin.frustumCulled, true);
+  assert.ok(model.userData.armorSkin.boundingSphere.radius >= 1.5);
+  assert.equal(model.userData.glowSkin.frustumCulled, true);
+  assert.ok(model.userData.glowSkin.boundingSphere.radius >= 1.5);
+
+  const countVisibleMeshes = (root) => {
+    let n = 0;
+    root.traverse((o) => {
+      if (o.isMesh && o.visible) n++;
+    });
+    return n;
+  };
+  assert.ok(countVisibleMeshes(batchWeapon(createViewWeapon('hands'))) <= 16);
+  assert.ok(countVisibleMeshes(batchWeapon(createViewWeapon('rifle'))) <= 32);
+  assert.ok(countVisibleMeshes(batchWeapon(createViewWeapon('railgun'))) <= 42);
 });

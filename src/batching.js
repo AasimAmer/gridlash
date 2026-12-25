@@ -16,7 +16,9 @@ import {
   RGBAFormat,
   Skeleton,
   SkinnedMesh,
+  Sphere,
   UnsignedByteType,
+  Vector2,
   Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -416,6 +418,125 @@ weaponPaint.onBeforeCompile = (shader) => {
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = clamp(vRM.y, 0.0, 1.0);');
 };
 export const weaponGlow = new MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+
+// Unified mastery-skin-aware weapon PBR material (6 explicit uniform slots, zero dynamic array indexing).
+// Collapses all 6 skinMutable materials + static gunmetal/steel/copper into a single draw call per moving part!
+const skinUniforms = {
+  uSkinC0: { value: new Color(0xe6eef6) },
+  uSkinC1: { value: new Color(0xbdcddf) },
+  uSkinC2: { value: new Color(0x1a62e0) },
+  uSkinC3: { value: new Color(0xf08c20) },
+  uSkinC4: { value: new Color(0x6250d4) },
+  uSkinC5: { value: new Color(0x98a8bc) },
+  uSkinRM0: { value: new Float32Array([0.23, 0.18]) },
+  uSkinRM1: { value: new Float32Array([0.25, 0.4]) },
+  uSkinRM2: { value: new Float32Array([0.2, 0.48]) },
+  uSkinRM3: { value: new Float32Array([0.24, 0.38]) },
+  uSkinRM4: { value: new Float32Array([0.22, 0.48]) },
+  uSkinRM5: { value: new Float32Array([0.2, 0.9]) },
+};
+
+export const weaponSkinPaint = new MeshStandardMaterial({
+  vertexColors: true,
+  roughness: 0.34,
+  metalness: 0.55,
+  normalScale: new Vector2(0.14, 0.14),
+  envMapIntensity: 1.35,
+});
+weaponSkinPaint.customProgramCacheKey = () => 'weapon-skin-vcolor-rm';
+weaponSkinPaint.onBeforeCompile = (shader) => {
+  Object.assign(shader.uniforms, skinUniforms);
+  shader.vertexShader =
+    'attribute vec2 vRoughMetal;\nattribute float vSkinSlot;\nvarying vec2 vRM;\nvarying float vSlot;\n' +
+    shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\nvRM = vRoughMetal;\nvSlot = vSkinSlot;',
+    );
+  shader.fragmentShader =
+    `uniform vec3 uSkinC0, uSkinC1, uSkinC2, uSkinC3, uSkinC4, uSkinC5;
+uniform vec2 uSkinRM0, uSkinRM1, uSkinRM2, uSkinRM3, uSkinRM4, uSkinRM5;
+varying vec2 vRM;
+varying float vSlot;
+` +
+    shader.fragmentShader
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec2 skinRM = vRM;
+        int sIdx = int(vSlot + 0.5);
+        if (sIdx == 0) { diffuseColor.rgb = uSkinC0; skinRM = uSkinRM0; }
+        else if (sIdx == 1) { diffuseColor.rgb = uSkinC1; skinRM = uSkinRM1; }
+        else if (sIdx == 2) { diffuseColor.rgb = uSkinC2; skinRM = uSkinRM2; }
+        else if (sIdx == 3) { diffuseColor.rgb = uSkinC3; skinRM = uSkinRM3; }
+        else if (sIdx == 4) { diffuseColor.rgb = uSkinC4; skinRM = uSkinRM4; }
+        else if (sIdx == 5) { diffuseColor.rgb = uSkinC5; skinRM = uSkinRM5; }`,
+      )
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(skinRM.x, 0.06, 0.96);')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = clamp(skinRM.y, 0.0, 1.0);');
+};
+
+export function syncWeaponSkinUniforms(slots) {
+  for (let i = 0; i < 6; i++) {
+    const src = slots[i];
+    if (!src) continue;
+    skinUniforms['uSkinC' + i].value.setHex(src.color);
+    const rm = skinUniforms['uSkinRM' + i].value;
+    rm[0] = src.roughness;
+    rm[1] = src.metalness;
+  }
+}
+
+export function setWeaponSkinMaterialQuality(envIntensity, normalMap) {
+  weaponSkinPaint.envMapIntensity = envIntensity;
+  if (weaponSkinPaint.normalMap !== normalMap) {
+    weaponSkinPaint.normalMap = normalMap;
+    weaponSkinPaint.needsUpdate = true;
+  }
+}
+
+// Cache merged vertex-colored materials for opaque mapped meshes sharing the same base texture (e.g. glove weave).
+const mappedWeaponPaints = new Map();
+function getMappedWeaponPaint(m) {
+  const key = m.map.uuid + ':' + (m.normalMap?.uuid || '');
+  let entry = mappedWeaponPaints.get(key);
+  if (!entry) {
+    const mat = new MeshStandardMaterial({
+      vertexColors: true,
+      map: m.map,
+      normalMap: m.normalMap || null,
+      normalScale: m.normalScale?.clone ? m.normalScale.clone() : undefined,
+      roughness: 1,
+      metalness: 0.5,
+      envMapIntensity: m.envMapIntensity ?? 1,
+    });
+    mat.userData.isMappedVertexPaint = true;
+    mat.customProgramCacheKey = () => 'mapped-vcolor-rm';
+    mat.onBeforeCompile = (shader) => {
+      shader.vertexShader =
+        'attribute vec2 vRoughMetal; varying vec2 vRM;\n' +
+        shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvRM = vRoughMetal;');
+      shader.fragmentShader =
+        'varying vec2 vRM;\n' +
+        shader.fragmentShader
+          .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(vRM.x, 0.06, 0.96);')
+          .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = clamp(vRM.y, 0.0, 1.0);');
+    };
+    entry = { mat, baseNormalMap: m.normalMap || null };
+    mappedWeaponPaints.set(key, entry);
+  }
+  return entry.mat;
+}
+
+export function setMappedWeaponDetailMaps(useMaps) {
+  for (const entry of mappedWeaponPaints.values()) {
+    const target = useMaps ? entry.baseNormalMap : null;
+    if (entry.mat.normalMap !== target) {
+      entry.mat.normalMap = target;
+      entry.mat.needsUpdate = true;
+    }
+  }
+}
+
 const actorGlow = new MeshBasicMaterial({ vertexColors: true, toneMapped: false });
 
 export function createTexturedVertexPaint(normalMap, roughnessMap, normalScale) {
@@ -478,6 +599,15 @@ export function bakeWeaponVertexData(g, mat, emissiveMode = false) {
   }
   g.setAttribute('color', new BufferAttribute(color, 3));
   g.setAttribute('vRoughMetal', new BufferAttribute(rm, 2));
+}
+
+function bakeWeaponSkinVertexData(g, mat) {
+  bakeWeaponVertexData(g, mat, false);
+  const count = g.attributes.position.count;
+  const slot = typeof mat.userData?.skinSlot === 'number' ? mat.userData.skinSlot : 6;
+  const slots = new Float32Array(count);
+  slots.fill(slot);
+  g.setAttribute('vSkinSlot', new BufferAttribute(slots, 1));
 }
 
 // Compute topological vertex convexity and local cavity AO on an indexed BufferGeometry (baked once & cached!).
@@ -564,7 +694,15 @@ export function ensureIndexed(g) {
   return g;
 }
 
-function mergeParts(pivot, key, combineColors, shadow, weaponMerge = false, coreShadow = false) {
+function mergeParts(
+  pivot,
+  key,
+  combineColors,
+  shadow,
+  weaponMerge = false,
+  coreShadow = false,
+  useSkinPaint = false,
+) {
   const parts = pivot.children.filter(
     (o) => o.isMesh && !o.isSkinnedMesh && !o.material.transparent && !o.userData.dynamic,
   );
@@ -578,17 +716,32 @@ function mergeParts(pivot, key, combineColors, shadow, weaponMerge = false, core
       m.isMeshStandardMaterial &&
       !m.isMeshPhysicalMaterial &&
       !m.isShaderMaterial &&
-      !m.userData?.skinMutable &&
-      !m.userData?.dynamicMat &&
-      !m.map
+      !m.userData?.dynamicMat
     ) {
-      material = m.emissive?.getHex?.() ? weaponGlow : weaponPaint;
+      if (!m.map) {
+        if (m.emissive?.getHex?.()) material = weaponGlow;
+        else if (useSkinPaint && (!m.userData?.skinMutable || typeof m.userData?.skinSlot === 'number')) {
+          material = weaponSkinPaint;
+        } else if (!m.userData?.skinMutable) {
+          material = weaponPaint;
+        }
+      } else if (!m.emissive?.getHex?.() && !m.userData?.skinMutable) {
+        material = getMappedWeaponPaint(m);
+      }
     }
     if (!groups.has(material)) groups.set(material, []);
     groups.get(material).push(part);
   }
   for (const [material, list] of groups) {
-    if (list.length === 1 && !combineColors && material !== weaponPaint) continue;
+    if (
+      list.length === 1 &&
+      !combineColors &&
+      material !== weaponPaint &&
+      material !== weaponSkinPaint &&
+      material !== weaponGlow
+    ) {
+      continue;
+    }
     const id = key + material.uuid;
     if (!cache.has(id)) {
       let cx = 0,
@@ -622,7 +775,9 @@ function mergeParts(pivot, key, combineColors, shadow, weaponMerge = false, core
       }
       const geos = prepared.map(({ g, mat }) => {
         if (material === paint) bakeArmorVertexData(g, mat, center, maxR);
-        else if (material === weaponPaint) bakeWeaponVertexData(g, mat, false);
+        else if (material === weaponSkinPaint) bakeWeaponSkinVertexData(g, mat);
+        else if (material === weaponPaint || material.userData?.isMappedVertexPaint)
+          bakeWeaponVertexData(g, mat, false);
         else if (material === weaponGlow) bakeWeaponVertexData(g, mat, true);
         return g;
       });
@@ -800,9 +955,11 @@ export function skinActor(model) {
 
   const skeleton = new Skeleton(bones, boneInverses);
   const bindIdentity = new Matrix4();
+  const botBounds = new Sphere(new Vector3(0, 1.0, 0), 1.65);
   const armorSkin = new SkinnedMesh(cached.armorLod0, paint);
   armorSkin.bind(skeleton, bindIdentity);
-  armorSkin.frustumCulled = false;
+  armorSkin.boundingSphere = botBounds.clone();
+  armorSkin.frustumCulled = true;
   armorSkin.castShadow = true;
   armorSkin.receiveShadow = true;
   armorSkin.userData.coreShadow = true;
@@ -814,7 +971,8 @@ export function skinActor(model) {
   if (cached.glowGeo) {
     const glowSkin = new SkinnedMesh(cached.glowGeo, actorGlow);
     glowSkin.bind(skeleton, bindIdentity);
-    glowSkin.frustumCulled = false;
+    glowSkin.boundingSphere = botBounds.clone();
+    glowSkin.frustumCulled = true;
     glowSkin.castShadow = false;
     glowSkin.receiveShadow = false;
     model.add(glowSkin);
@@ -976,16 +1134,24 @@ export function buildRemoteWeapon(template, id) {
 export function batchWeapon(model) {
   const { id, assembly, leftHand, rightHand, magazine, slide, extraParts } = model.userData;
   [assembly, magazine, slide].forEach((part, i) => {
-    if (part) mergeParts(part, id + i, false, false, true);
+    if (part) mergeParts(part, id + i, false, false, true, false, true);
   });
   if (extraParts) {
     for (const [name, part] of Object.entries(extraParts)) {
-      if (part) mergeParts(part, id + '-' + name, false, false, true);
+      if (part) mergeParts(part, id + '-' + name, false, false, true, false, true);
     }
   }
   for (const hand of [leftHand, rightHand]) {
-    mergeParts(hand, hand.userData.shape, false, false, true);
-    mergeParts(hand.userData.arm, hand.userData.arm.userData.sign < 0 ? 'cuff-l' : 'cuff-r', false, false, true);
+    mergeParts(hand, hand.userData.shape, false, false, true, false, false);
+    mergeParts(
+      hand.userData.arm,
+      hand.userData.arm.userData.sign < 0 ? 'cuff-l' : 'cuff-r',
+      false,
+      false,
+      true,
+      false,
+      false,
+    );
   }
   return model;
 }

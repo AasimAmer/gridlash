@@ -60,15 +60,34 @@ const blockWebRtcInit = () => {
   window.RTCPeerConnection = FakePC;
 };
 
-async function openClientPage(browser, { label, blockUdp = false }) {
+// Block PeerJS signaling WebSocket (0.peerjs.com) to force Phase 2 Native WebRTC P2P over encrypted WSS.
+const blockPeerJsWs = () => {
+  const OrigWS = window.WebSocket;
+  const FakeWS = function (url, protocols) {
+    if (typeof url === 'string' && url.includes('peerjs')) {
+      const ws = new OrigWS('ws://127.0.0.1:1/');
+      return ws;
+    }
+    return protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+  };
+  FakeWS.prototype = OrigWS.prototype;
+  FakeWS.CONNECTING = OrigWS.CONNECTING;
+  FakeWS.OPEN = OrigWS.OPEN;
+  FakeWS.CLOSING = OrigWS.CLOSING;
+  FakeWS.CLOSED = OrigWS.CLOSED;
+  window.WebSocket = FakeWS;
+};
+
+async function openClientPage(browser, { label, blockUdp = false, blockPeerJs = false }) {
   const page = await browser.newPage();
   page.on('pageerror', (e) => console.log(`  [${label} PAGEERROR]`, e.message));
   page.on('console', (m) => {
-    if (m.type() === 'error' && !blockUdp) {
+    if (m.type() === 'error' && !blockUdp && !blockPeerJs) {
       console.log(`  [${label} console.error]`, m.text().slice(0, 140));
     }
   });
   if (blockUdp) await page.addInitScript(blockWebRtcInit);
+  if (blockPeerJs) await page.addInitScript(blockPeerJsWs);
   await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
   await page.evaluate(async () => {
     const { RoomClient } = await import('/src/network.js');
@@ -86,10 +105,14 @@ async function openClientPage(browser, { label, blockUdp = false }) {
   return page;
 }
 
-async function testOnlinePair(label, bHost, bGuest, { forceRelay = false } = {}) {
+async function testOnlinePair(label, bHost, bGuest, { forceRelay = false, forceNativeP2p = false } = {}) {
   console.log(`\n[CASE] ${label}`);
   const host = await openClientPage(bHost, { label: 'HOST' });
-  const guest = await openClientPage(bGuest, { label: 'GUEST', blockUdp: forceRelay });
+  const guest = await openClientPage(bGuest, {
+    label: 'GUEST',
+    blockUdp: forceRelay,
+    blockPeerJs: forceNativeP2p,
+  });
   try {
     const code = await host.evaluate(async () => (await client.create('Host', 'grid', 4, false)).code);
     const joinRes = await guest.evaluate(async (code) => {
@@ -99,6 +122,7 @@ async function testOnlinePair(label, bHost, bGuest, { forceRelay = false } = {})
     console.log('  Joined:', joinRes);
     assert.equal(joinRes.n, 2);
     if (forceRelay) assert.equal(joinRes.transport, 'relay', 'expected automatic fallback to cloud relay');
+    if (forceNativeP2p) assert.equal(joinRes.transport, 'p2p', 'expected native WebRTC P2P over WSS signaling');
 
     await host.evaluate(() => {
       client.changeMap('relay');
@@ -223,6 +247,9 @@ try {
 
   await testOnlinePair('WebKit Host <-> Chrome Guest (Online Direct P2P)', bWebkit, bChrome);
   await testOnlinePair('Chrome Host <-> WebKit Guest (Online Direct P2P)', bChrome, bWebkit);
+  await testOnlinePair('WebKit Host <-> Chrome Guest (PeerJS Blocked -> Native WebRTC P2P via WSS)', bWebkit, bChrome, {
+    forceNativeP2p: true,
+  });
   await testOnlinePair('WebKit Host <-> Chrome Guest (Forced Symmetric NAT Relay)', bWebkit, bChrome, {
     forceRelay: true,
   });
@@ -233,7 +260,7 @@ try {
   await testLanPair('WebKit Host <-> Chrome Guest (Direct LAN GL2)', bWebkit, bChrome);
   await testLanPair('Chrome Host <-> WebKit Guest (Direct LAN GL2)', bChrome, bWebkit);
 
-  console.log('\nALL 7 CROSS-PLATFORM MULTIPLAYER CASES PASSED!');
+  console.log('\nALL 8 CROSS-PLATFORM MULTIPLAYER CASES PASSED!');
 } finally {
   await bChrome?.close();
   await bWebkit?.close();

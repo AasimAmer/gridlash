@@ -1,6 +1,8 @@
 import * as T from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { box, plate, pivot } from './geometry.js';
 import { WEAPON_SKINS } from './progression.js';
+import { setWeaponSkinMaterialQuality, syncWeaponSkinUniforms } from './batching.js';
 
 // Procedural mipmapped micro-detail textures baked ONCE at startup (zero DOM dependency):
 // 1) brushedBump: fine anisotropic CNC-milled gunmetal / aerospace alloy grain.
@@ -222,9 +224,22 @@ const lights = Object.fromEntries(
 // Live Weapon Mastery finish switcher (zero allocations, zero extra draw calls!).
 let weaponPhysicalEnabled = true;
 let activeSkinCeramicCoat = 0.68;
-for (const m of [ceramic, frost, blue, honey, violetTrim, titanium]) {
+const skinMaterials = [ceramic, frost, blue, honey, violetTrim, titanium];
+skinMaterials.forEach((m, idx) => {
   m.userData.skinMutable = true;
+  m.userData.skinSlot = idx;
+});
+
+function pushSkinUniforms() {
+  syncWeaponSkinUniforms(
+    skinMaterials.map((m) => ({
+      color: m.color.getHex(),
+      roughness: m.roughness,
+      metalness: m.metalness,
+    })),
+  );
 }
+pushSkinUniforms();
 
 export function setWeaponMaterialQuality(usePhysical = true, useMaps = true) {
   weaponPhysicalEnabled = usePhysical;
@@ -235,6 +250,7 @@ export function setWeaponMaterialQuality(usePhysical = true, useMaps = true) {
   violetTrim.envMapIntensity = usePhysical ? 1.42 : 1.2;
   for (const h of Object.values(holoGlass)) h.envMapIntensity = usePhysical ? 1.75 : 1.35;
   const bMap = useMaps ? brushedBump : null;
+  setWeaponSkinMaterialQuality(usePhysical ? 1.4 : 1.2, bMap);
   for (const m of [ceramic, frost, blue, honey, violetTrim, graphite, carbon, dark, slate, steel, titanium, copper, brass]) {
     if (m.normalMap !== bMap) {
       m.normalMap = bMap;
@@ -263,6 +279,7 @@ export function applyWeaponSkin(skinId) {
   honey.color.setHex(p.accent2);
   violetTrim.color.setHex(p.accent3);
   titanium.color.setHex(p.metal);
+  pushSkinUniforms();
   for (const m of Object.values(lights)) m.emissiveIntensity = 2.15 * p.glowBoost;
 }
 
@@ -2251,38 +2268,44 @@ function railgun(assembly) {
   const railLeft = makeRailBlade(-1);
   const railRight = makeRailBlade(1);
 
-  // Inside the wide open-top central gap (`userData.dynamic = true`):
+  // Inside the wide open-top central gap (`userData.dynamic = true`, merged per shader material!):
   // 1) Crossed electromagnetic plasma surge core (`vUv.y` runs breech -> muzzle!)
-  const coreGeo = new T.PlaneGeometry(0.052, 0.72);
-  coreGeo.rotateX(-Math.PI / 2);
-  for (const ang of [0, Math.PI / 2]) {
-    const strip = new T.Mesh(coreGeo, railCoreMat);
-    strip.position.set(0, 0.044, -0.54);
-    strip.rotation.z = ang;
-    strip.userData.dynamic = true;
-    assembly.add(strip);
-  }
+  const corePieces = [0, Math.PI / 2].map((ang) => {
+    const g = new T.PlaneGeometry(0.052, 0.72);
+    g.rotateX(-Math.PI / 2);
+    g.rotateZ(ang);
+    return g;
+  });
+  const coreStrip = new T.Mesh(mergeGeometries(corePieces, false), railCoreMat);
+  corePieces.forEach((g) => g.dispose());
+  coreStrip.position.set(0, 0.044, -0.54);
+  coreStrip.userData.dynamic = true;
+  assembly.add(coreStrip);
   // 2) Crossed 24fps procedural jagged inter-rail lightning arc planes!
-  const arcGeo = new T.PlaneGeometry(0.072, 0.7);
-  arcGeo.rotateX(-Math.PI / 2);
-  for (const ang of [0.22, -0.22, Math.PI / 2]) {
-    const arc = new T.Mesh(arcGeo, railArcMat);
-    arc.position.set(0, 0.046, -0.55);
-    arc.rotation.z = ang;
-    arc.userData.dynamic = true;
-    assembly.add(arc);
-  }
+  const arcPieces = [0.22, -0.22, Math.PI / 2].map((ang) => {
+    const g = new T.PlaneGeometry(0.072, 0.7);
+    g.rotateX(-Math.PI / 2);
+    g.rotateZ(ang);
+    return g;
+  });
+  const arcMesh = new T.Mesh(mergeGeometries(arcPieces, false), railArcMat);
+  arcPieces.forEach((g) => g.dispose());
+  arcMesh.position.set(0, 0.046, -0.55);
+  arcMesh.userData.dynamic = true;
+  assembly.add(arcMesh);
   // 3) Suspended muzzle focal starburst/vortex between the cantilevered rail tips!
   const muzzleCore = new T.Group();
   muzzleCore.position.set(0, 0.044, -0.9);
   muzzleCore.userData.dynamic = true;
-  const mcGeo = new T.PlaneGeometry(0.24, 0.24);
-  for (let i = 0; i < 2; i++) {
-    const plane = new T.Mesh(mcGeo, muzzleCoreMat);
-    plane.rotation.y = i === 0 ? 0 : Math.PI / 2;
-    plane.userData.dynamic = true;
-    muzzleCore.add(plane);
-  }
+  const mcPieces = [0, Math.PI / 2].map((ang) => {
+    const g = new T.PlaneGeometry(0.24, 0.24);
+    if (ang) g.rotateY(ang);
+    return g;
+  });
+  const mcMesh = new T.Mesh(mergeGeometries(mcPieces, false), muzzleCoreMat);
+  mcPieces.forEach((g) => g.dispose());
+  mcMesh.userData.dynamic = true;
+  muzzleCore.add(mcMesh);
   muzzleCore.scale.setScalar(0.001);
   assembly.add(muzzleCore);
 
@@ -2475,8 +2498,9 @@ export function createKnife(assembly) {
   blade.position.set(0, -0.015, 0.048);
   assembly.add(blade);
 
-  // Dark DLC anodized inner flat bevel plates + live ionized vibro-edge fuller shader strips!
+  // Dark DLC anodized inner flat bevel plates + merged live ionized vibro-edge fuller shader strips!
   const bladeMat = createVibroBladeMaterial();
+  const bladeFxPieces = [];
   for (const side of sides) {
     const fz = 0.048 + side * 0.0108;
     plate(
@@ -2495,17 +2519,19 @@ export function createKnife(assembly) {
       0.0005,
       1,
     );
-    const pulse = new T.Mesh(new T.PlaneGeometry(0.011, 0.285), bladeMat);
-    pulse.position.set(-0.016, 0.14, 0.048 + side * 0.0132);
-    pulse.userData.dynamic = true;
-    assembly.add(pulse);
+    const pulseG = new T.PlaneGeometry(0.011, 0.285);
+    pulseG.translate(-0.016, 0.14, 0.048 + side * 0.0132);
+    bladeFxPieces.push(pulseG);
     // Razor-edge ionized plasma micro-line.
-    const edge = new T.Mesh(new T.PlaneGeometry(0.0045, 0.26), bladeMat);
-    edge.position.set(0.044, 0.115, 0.048 + side * 0.003);
-    edge.rotation.z = 0.03;
-    edge.userData.dynamic = true;
-    assembly.add(edge);
+    const edgeG = new T.PlaneGeometry(0.0045, 0.26);
+    edgeG.rotateZ(0.03);
+    edgeG.translate(0.044, 0.115, 0.048 + side * 0.003);
+    bladeFxPieces.push(edgeG);
   }
+  const bladeFx = new T.Mesh(mergeGeometries(bladeFxPieces, false), bladeMat);
+  bladeFxPieces.forEach((g) => g.dispose());
+  bladeFx.userData.dynamic = true;
+  assembly.add(bladeFx);
   // Machined CNC spine serrations & thumb-ramp jimping notches.
   for (let i = 0; i < 6; i++)
     crisp(assembly, 0.013, 0.014, 0.016, -0.052, 0.062 + i * 0.026, 0.048, graphite).rotation.z = 0.48;
