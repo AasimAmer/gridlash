@@ -109,11 +109,38 @@ export function createUI() {
  <b class="final-death" id="final-death">Match over</b>
  </section>
  <div id="learn" hidden>${'<span><kbd></kbd><b></b></span>'.repeat(3)}</div><div id="buff"></div><div class="hud-bottom"><div class="vitals"><div class="health-label">${icon('shield')}<span>BLUE / OPERATOR</span></div><div class="health-value"><strong id="health">100</strong><span>HP</span><em id="shield-pill" hidden>+50</em></div><div class="shield-track" id="shield-track" hidden><span id="shield-bar"></span></div><div class="health-track"><span id="health-ghost"></span><span id="health-bar"></span></div><div class="vital-sub"><span id="kills-label">0 ELIMINATIONS</span><span id="deaths-label">0 DEATHS</span></div></div><div class="weapon-slots">${WEAPON_IDS.map((id, i) => `<div class="weapon-slot" data-weapon="${id}"><span>${i + 1}</span>${gunIcon(id)}</div>`).join('')}</div><div class="ammo-panel"><span id="weapon-type">AUTOMATIC RIFLE</span><strong id="weapon-name">AR-30</strong><div class="ammo"><b id="ammo">30</b><span>/</span><span id="reserve">180</span></div><div id="reload-indicator"><span class="key">R</span> RELOAD</div><div class="ability-dock"><div id="dash-hud" class="ready"><kbd id="dash-key">E</kbd><span class="pips"><i></i><i></i></span></div><div id="frag-hud" class="ready"><kbd id="frag-key">G</kbd><span>FRAG</span><i><b></b></i></div><div id="sonar-hud" class="ready"><kbd id="sonar-key">T</kbd><span>SCAN</span><i><b></b></i></div></div></div></div><div class="bottom-help"><span>SHIFT SPRINT</span><span>SPACE JUMP</span><span>C CROUCH</span><span>Q QUICK SWITCH</span><span>ESC MENU</span></div><div id="reload-progress"><span></span></div></div>
+ <div id="loading-screen" class="loading-screen hidden" role="status" aria-live="polite" aria-label="Loading match">
+  <div class="load-backdrop" id="load-backdrop"></div>
+  <div class="load-grid" aria-hidden="true"></div>
+  <div class="load-shell">
+   <div class="load-head">
+    <div class="load-eyebrow"><i></i>ORBITAL DEPLOYMENT // PRELOADING</div>
+    <div class="load-badges"><span id="load-mode">ELIMINATION</span><span id="load-quality">PERFORMANCE</span></div>
+   </div>
+   <div class="load-hero">
+    <small id="load-sector">SECTOR 01</small>
+    <h2 id="load-map">GRID</h2>
+    <p id="load-tip"></p>
+   </div>
+   <div class="load-dock">
+    <div class="load-chips" id="load-chips">
+     <span data-stage="arena">ARENA</span>
+     <span data-stage="physics">PHYSICS</span>
+     <span data-stage="arsenal">ARSENAL</span>
+     <span data-stage="units">UNITS</span>
+     <span data-stage="shaders">SHADERS</span>
+    </div>
+    <div class="load-meta"><span id="load-stage">INITIALIZING SYSTEMS…</span><strong id="load-pct">0%</strong></div>
+    <div class="load-bar"><i id="load-fill"></i></div>
+   </div>
+  </div>
+ </div>
  <div id="overlay" class="overlay hidden"></div><div id="toast" role="status"></div>`;
   return {
     menu: document.querySelector('#menu'),
     hud: document.querySelector('#hud'),
     mp: document.querySelector('#mp-screen'),
+    loading: document.querySelector('#loading-screen'),
     overlay: document.querySelector('#overlay'),
   };
 }

@@ -285,9 +285,36 @@ function treadSurfaceMaps(baseHex, seamHex, seed, N = 256, detailMaps = true, an
   };
 }
 
+// Persistent procedural texture caches prevent rebuilding 200k+ noise/Sobel pixels on map switches.
+const alloyCache = new Map();
+const surfaceCache = new Map();
+let sharedContactTex = null;
+
+function markSharedTex(tex) {
+  if (!tex) return tex;
+  tex.userData = { ...(tex.userData || {}), shared: true };
+  return tex;
+}
+
+function setPbrAnisotropy(pbr, anisotropy) {
+  if (!pbr) return;
+  for (const t of [pbr.map, pbr.normalMap, pbr.roughnessMap]) {
+    if (t && t.anisotropy !== anisotropy) {
+      t.anisotropy = anisotropy;
+      t.needsUpdate = true;
+    }
+  }
+}
+
 // 4) Brushed aerospace structural alloy normal & roughness maps shared by steel/dark/painted metalwork.
 function brushedAlloyMaps(detailMaps = true, anisotropy = 4) {
   if (typeof document === 'undefined' || !detailMaps) return { normalMap: null, roughnessMap: null };
+  const key = detailMaps ? '1' : '0';
+  const cached = alloyCache.get(key);
+  if (cached) {
+    setPbrAnisotropy(cached, anisotropy);
+    return cached;
+  }
   const N = 128;
   const rgh = new Uint8Array(N * N * 4);
   const h = new Float32Array(N * N);
@@ -305,10 +332,12 @@ function brushedAlloyMaps(detailMaps = true, anisotropy = 4) {
       rgh[k + 3] = 255;
     }
   }
-  return {
-    normalMap: heightToNormalTex(h, N, 1.8, anisotropy),
-    roughnessMap: makeDataTex(rgh, N, false, anisotropy),
+  const res = {
+    normalMap: markSharedTex(heightToNormalTex(h, N, 1.8, anisotropy)),
+    roughnessMap: markSharedTex(makeDataTex(rgh, N, false, anisotropy)),
   };
+  alloyCache.set(key, res);
+  return res;
 }
 
 // 1-draw-call GPU-animated ambient atmospheric particle field per arena (zero CPU per-frame loop!).
@@ -504,6 +533,7 @@ function drawGraphicCell(ctx, ox, oy, cw, ch, label, caption, background, foregr
 
 function contactShadowTexture() {
   if (typeof document === 'undefined') return null;
+  if (sharedContactTex) return sharedContactTex;
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 128;
   const ctx = canvas.getContext('2d');
@@ -513,22 +543,22 @@ function contactShadowTexture() {
   ctx.fillRect(22, 22, 84, 84);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
+  sharedContactTex = markSharedTex(texture);
+  return sharedContactTex;
 }
 
-/** Map meshes and collision solids share a world coordinate system. */
-export function buildMap(scene, id = 'grid', opts = {}) {
-  const texSize = opts.texSize ?? 256;
-  const detailMaps = opts.useDetailMaps ?? true;
-  const anisotropy = opts.anisotropy ?? 4;
-  const selected = MAPS.find((map) => map.id === id) || MAPS[0];
-  id = selected.id;
-  const group = new THREE.Group();
-  group.name = `map-${id}`;
-  const colliders = [];
-  const bounds = id === 'foundry' || id === 'citadel' ? 26 : 24;
-  const depth = selected.depth;
-  const seed = id === 'foundry' ? 307 : id === 'relay' ? 211 : id === 'citadel' ? 419 : 103;
+function getCachedSurfaceSet(id, seed, texSize, detailMaps, anisotropy) {
+  const key = `${id}:${texSize}:${detailMaps ? 1 : 0}`;
+  let entry = surfaceCache.get(key);
+  if (entry) {
+    // Refresh LRU order & update anisotropy in place without recomputing pixels.
+    surfaceCache.delete(key);
+    surfaceCache.set(key, entry);
+    setPbrAnisotropy(entry.wallPBR, anisotropy);
+    setPbrAnisotropy(entry.floorPBR, anisotropy);
+    setPbrAnisotropy(entry.treadPBR, anisotropy);
+    return entry;
+  }
   const wallPBR = wallSurfaceMaps(
     id === 'foundry' ? '#dedbd2' : id === 'relay' ? '#dcdde6' : id === 'citadel' ? '#cfdfe8' : '#d9dfdc',
     id === 'relay' ? '#a2a7bc' : id === 'citadel' ? '#7c9cb0' : '#9caab0',
@@ -553,6 +583,44 @@ export function buildMap(scene, id = 'grid', opts = {}) {
     detailMaps,
     anisotropy,
   );
+  for (const pbr of [wallPBR, floorPBR, treadPBR]) {
+    markSharedTex(pbr.map);
+    markSharedTex(pbr.normalMap);
+    markSharedTex(pbr.roughnessMap);
+  }
+  entry = { wallPBR, floorPBR, treadPBR };
+  if (typeof document !== 'undefined') {
+    if (surfaceCache.size >= 4) {
+      const oldestKey = surfaceCache.keys().next().value;
+      const oldest = surfaceCache.get(oldestKey);
+      surfaceCache.delete(oldestKey);
+      if (oldest) {
+        for (const pbr of [oldest.wallPBR, oldest.floorPBR, oldest.treadPBR]) {
+          pbr.map?.dispose();
+          pbr.normalMap?.dispose();
+          pbr.roughnessMap?.dispose();
+        }
+      }
+    }
+    surfaceCache.set(key, entry);
+  }
+  return entry;
+}
+
+/** Map meshes and collision solids share a world coordinate system. */
+export function buildMap(scene, id = 'grid', opts = {}) {
+  const texSize = opts.texSize ?? 256;
+  const detailMaps = opts.useDetailMaps ?? true;
+  const anisotropy = opts.anisotropy ?? 4;
+  const selected = MAPS.find((map) => map.id === id) || MAPS[0];
+  id = selected.id;
+  const group = new THREE.Group();
+  group.name = `map-${id}`;
+  const colliders = [];
+  const bounds = id === 'foundry' || id === 'citadel' ? 26 : 24;
+  const depth = selected.depth;
+  const seed = id === 'foundry' ? 307 : id === 'relay' ? 211 : id === 'citadel' ? 419 : 103;
+  const { wallPBR, floorPBR, treadPBR } = getCachedSurfaceSet(id, seed, texSize, detailMaps, anisotropy);
   const alloyPBR = brushedAlloyMaps(detailMaps, anisotropy);
   const white = new THREE.MeshStandardMaterial({
     map: wallPBR.map,
@@ -1788,7 +1856,7 @@ export function buildMap(scene, id = 'grid', opts = {}) {
     ],
   }[id];
   scene.add(group);
-  return { group, colliders, bounds, depth, stations, spawns, botSpawns, patrolPoints, powerCore, controlZones };
+  return { id, group, colliders, bounds, depth, stations, spawns, botSpawns, patrolPoints, powerCore, controlZones };
 }
 
 /** Identical level collision for the authoritative room server, without DOM dependencies. */

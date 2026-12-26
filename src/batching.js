@@ -361,8 +361,11 @@ vec2 triplanarUv(vec3 p, vec3 n) {
       // Dynamic per-arena HDR sci-fi sky + sunlit horizon + architectural floor reflection dome:
       // bots' clearcoat & metallic bevels automatically inherit Grid, Relay, or Foundry lighting!
       float ry = refl.y;
-      vec3 skyCol = mix(uSkyHorizon, uSkyZenith, sqrt(clamp(ry, 0.0, 1.0)));
-      float cloudBand = exp(-glPow2((ry - 0.12) * 5.4)) * (0.72 + 0.28 * sin(refl.x * 5.2 + refl.z * 3.8));
+      float ryC = clamp(ry, 0.0, 1.0);
+      float ryCurve = ryC * (1.5 - 0.5 * ryC);
+      vec3 skyCol = mix(uSkyHorizon, uSkyZenith, ryCurve);
+      float cb = (ry - 0.12) * 5.4;
+      float cloudBand = (1.0 / (1.0 + cb * cb)) * (0.72 + 0.28 * sin(refl.x * 5.2 + refl.z * 3.8));
       skyCol += uCloudTint * cloudBand * 1.15;
       vec3 groundCol = mix(uGroundLow, uGroundHigh, smoothstep(-0.04, -0.44, ry));
       vec3 envDome = mix(groundCol, skyCol, smoothstep(-0.04, 0.05, ry));

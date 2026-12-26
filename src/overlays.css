@@ -718,3 +718,263 @@ input[type='range']::-moz-range-thumb {
   background: var(--crimson);
   transform: translate(-50%, -50%);
 }
+
+/* Full-screen sci-fi match loading screen (Aero-Chrome Orbital Arena) */
+.loading-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  background: #071124;
+  color: var(--ink-ceramic);
+  overflow: hidden;
+  opacity: 1;
+  transition: opacity 0.18s ease-out;
+}
+.loading-screen.hidden {
+  display: none;
+}
+.loading-screen.fading {
+  opacity: 0;
+  pointer-events: none;
+}
+.load-backdrop {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  opacity: 0.44;
+  transform: scale(1.03);
+  filter: saturate(1.12);
+}
+.load-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 74% 34%, rgba(54, 232, 255, 0.18), transparent 52%),
+    linear-gradient(180deg, rgba(6, 15, 34, 0.72) 0%, rgba(6, 15, 34, 0.48) 46%, rgba(5, 11, 24, 0.94) 100%);
+}
+.load-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(90deg, rgba(160, 224, 255, 0.03) 0 1px, transparent 1px 72px),
+    repeating-linear-gradient(0deg, rgba(160, 224, 255, 0.03) 0 1px, transparent 1px 72px);
+}
+.load-shell {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding:
+    max(28px, calc(env(safe-area-inset-top, 0px) + 18px))
+    max(42px, calc(env(safe-area-inset-right, 0px) + 24px))
+    max(32px, calc(env(safe-area-inset-bottom, 0px) + 20px))
+    max(42px, calc(env(safe-area-inset-left, 0px) + 24px));
+  max-width: 1280px;
+  margin: 0 auto;
+}
+.load-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.load-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font: 600 11px/1 var(--mono);
+  letter-spacing: 0.16em;
+  color: var(--cyan);
+  background: rgba(12, 28, 58, 0.78);
+  border: 1px solid var(--hairline-strong);
+  border-left: 3px solid var(--volt);
+  padding: 9px 14px;
+}
+.load-eyebrow i {
+  width: 7px;
+  height: 7px;
+  background: var(--volt);
+  box-shadow: 0 0 10px var(--volt);
+  animation: loadPulse 1.1s ease-in-out infinite;
+}
+@keyframes loadPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.75);
+  }
+}
+.load-badges {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.load-badges span {
+  font: 600 10.5px/1 var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  padding: 8px 12px;
+  background: rgba(12, 28, 58, 0.78);
+  border: 1px solid var(--hairline-strong);
+  color: var(--ink-ceramic);
+}
+.load-badges span:first-child {
+  border-color: rgba(217, 255, 46, 0.45);
+  color: var(--volt);
+}
+.load-hero {
+  max-width: 680px;
+  margin: auto 0;
+  padding: 12px 0;
+}
+.load-hero small {
+  display: block;
+  font: 600 11.5px/1 var(--mono);
+  letter-spacing: 0.22em;
+  color: var(--cyan);
+  margin-bottom: 6px;
+}
+.load-hero h2 {
+  font: 700 italic clamp(46px, 8vw, 92px)/0.92 var(--display);
+  letter-spacing: 0.02em;
+  margin: 0 0 14px;
+  color: var(--ink-ceramic);
+  text-shadow: 0 10px 36px rgba(4, 12, 28, 0.72);
+}
+.load-hero p {
+  margin: 0;
+  font: 400 14px/1.55 var(--sans, Inter, system-ui, sans-serif);
+  color: #cfe0f5;
+  max-width: 540px;
+  padding-left: 14px;
+  border-left: 2px solid rgba(66, 242, 255, 0.55);
+}
+.load-dock {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(155deg, rgba(18, 40, 78, 0.88), rgba(10, 22, 46, 0.94));
+  border: 1px solid var(--hairline-strong);
+  border-top: 2px solid var(--cyan);
+  padding: 18px 22px 20px;
+  clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px);
+  box-shadow: 0 22px 60px rgba(4, 12, 28, 0.58);
+}
+.load-chips {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.load-chips span {
+  font: 600 10px/1 var(--mono);
+  letter-spacing: 0.14em;
+  padding: 6px 10px;
+  background: rgba(8, 18, 38, 0.72);
+  border: 1px solid var(--hairline);
+  color: var(--ink-muted);
+  transition: color 0.14s, border-color 0.14s, background 0.14s;
+}
+.load-chips span.active {
+  color: var(--cyan);
+  border-color: rgba(66, 242, 255, 0.7);
+  background: rgba(24, 62, 108, 0.72);
+}
+.load-chips span.done {
+  color: var(--volt-ink, #07101f);
+  background: var(--volt);
+  border-color: var(--volt);
+}
+.load-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  width: 100%;
+  margin-bottom: 10px;
+}
+#load-stage {
+  font: 600 11.5px/1.2 var(--mono);
+  letter-spacing: 0.12em;
+  color: var(--ink-ceramic);
+  text-transform: uppercase;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#load-pct {
+  font: 700 italic 26px/1 var(--display);
+  color: var(--volt);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.load-bar {
+  width: 100%;
+  height: 7px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--hairline);
+  overflow: hidden;
+}
+#load-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, var(--cyan), var(--volt));
+  box-shadow: 0 0 14px rgba(217, 255, 46, 0.55);
+  transition: transform 0.14s ease-out;
+}
+@media (max-height: 520px), (max-width: 760px) {
+  .load-shell {
+    padding:
+      max(14px, calc(env(safe-area-inset-top, 0px) + 10px))
+      max(18px, calc(env(safe-area-inset-right, 0px) + 14px))
+      max(14px, calc(env(safe-area-inset-bottom, 0px) + 10px))
+      max(18px, calc(env(safe-area-inset-left, 0px) + 14px));
+  }
+  .load-eyebrow {
+    font-size: 9.5px;
+    padding: 6px 10px;
+  }
+  .load-badges span {
+    font-size: 9.5px;
+    padding: 6px 9px;
+  }
+  .load-hero h2 {
+    font-size: clamp(34px, 7.5vw, 54px);
+    margin-bottom: 8px;
+  }
+  .load-hero p {
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .load-dock {
+    padding: 12px 14px 14px;
+  }
+  .load-chips {
+    gap: 5px;
+    margin-bottom: 10px;
+  }
+  .load-chips span {
+    font-size: 9px;
+    padding: 4px 7px;
+  }
+  #load-stage {
+    font-size: 10px;
+  }
+  #load-pct {
+    font-size: 20px;
+  }
+}

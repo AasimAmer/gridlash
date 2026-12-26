@@ -284,7 +284,7 @@ export const QUALITY_PRESETS = {
     botCoreShadowsOnly: false,
     postfx: 'high',
     envMap: 'full',
-    maxPointLights: 5,
+    maxPointLights: 3,
     useRimLight: true,
     botLiteShader: false,
     botLodDist: 18,

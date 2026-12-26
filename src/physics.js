@@ -13,16 +13,34 @@ const rayOrigin = [0, 0, 0],
   slopeMax = [0, 0, 0];
 
 // Lazy WeakMap cache flattens axis-aligned colliders into contiguous Float64Array slabs
-// (zero Three.Ray.intersectBox / Math.sqrt / .toArray() allocations per ray!).
+// plus a 4m 2D CSR spatial grid for fast DDA ray marching (zero per-ray allocations!).
 const colliderCache = new WeakMap();
+const spatialCache = new WeakMap();
+const navCache = new Map();
+const RAY_CELL = 4.0;
+const MOVE_CELL = 2.0;
+const MOVE_PAD = 0.85;
+
 function getCachedColliders(colliders) {
   let cached = colliderCache.get(colliders);
   if (cached && cached.length === colliders.length) return cached;
   const slopes = [];
   let aabbCount = 0;
+  let gMinX = Infinity,
+    gMinZ = Infinity,
+    gMaxX = -Infinity,
+    gMaxZ = -Infinity;
   for (let i = 0; i < colliders.length; i++) {
-    if (colliders[i].slope) slopes.push(colliders[i]);
-    else aabbCount++;
+    const b = colliders[i];
+    if (b.slope) {
+      slopes.push(b);
+    } else {
+      aabbCount++;
+      if (b.min.x < gMinX) gMinX = b.min.x;
+      if (b.min.z < gMinZ) gMinZ = b.min.z;
+      if (b.max.x > gMaxX) gMaxX = b.max.x;
+      if (b.max.z > gMaxZ) gMaxZ = b.max.z;
+    }
   }
   const aabbs = new Float64Array(aabbCount * 6);
   let k = 0;
@@ -36,9 +54,116 @@ function getCachedColliders(colliders) {
     aabbs[k++] = b.max.y;
     aabbs[k++] = b.max.z;
   }
-  cached = { length: colliders.length, aabbs, aabbCount, slopes };
+
+  let grid = null;
+  if (aabbCount > 0) {
+    const eps = 1e-3;
+    gMinX -= eps;
+    gMinZ -= eps;
+    gMaxX += eps;
+    gMaxZ += eps;
+    const cols = Math.max(1, Math.ceil((gMaxX - gMinX) / RAY_CELL));
+    const rows = Math.max(1, Math.ceil((gMaxZ - gMinZ) / RAY_CELL));
+    const cellCount = cols * rows;
+    const invCell = 1 / RAY_CELL;
+    const counts = new Int32Array(cellCount);
+    const pad = 1e-3;
+    for (let i = 0, m = 0; i < aabbCount; i++, m += 6) {
+      const c0 = Math.max(0, Math.min(cols - 1, Math.floor((aabbs[m] - pad - gMinX) * invCell)));
+      const c1 = Math.max(0, Math.min(cols - 1, Math.floor((aabbs[m + 3] + pad - gMinX) * invCell)));
+      const r0 = Math.max(0, Math.min(rows - 1, Math.floor((aabbs[m + 2] - pad - gMinZ) * invCell)));
+      const r1 = Math.max(0, Math.min(rows - 1, Math.floor((aabbs[m + 5] + pad - gMinZ) * invCell)));
+      for (let r = r0; r <= r1; r++) {
+        const rowOff = r * cols;
+        for (let c = c0; c <= c1; c++) counts[rowOff + c]++;
+      }
+    }
+    const cellOffsets = new Int32Array(cellCount + 1);
+    let total = 0;
+    for (let c = 0; c < cellCount; c++) {
+      cellOffsets[c] = total;
+      total += counts[c];
+    }
+    cellOffsets[cellCount] = total;
+    const cellIndices = new Int32Array(total);
+    const cursor = cellOffsets.slice(0, cellCount);
+    for (let i = 0, m = 0; i < aabbCount; i++, m += 6) {
+      const c0 = Math.max(0, Math.min(cols - 1, Math.floor((aabbs[m] - pad - gMinX) * invCell)));
+      const c1 = Math.max(0, Math.min(cols - 1, Math.floor((aabbs[m + 3] + pad - gMinX) * invCell)));
+      const r0 = Math.max(0, Math.min(rows - 1, Math.floor((aabbs[m + 2] - pad - gMinZ) * invCell)));
+      const r1 = Math.max(0, Math.min(rows - 1, Math.floor((aabbs[m + 5] + pad - gMinZ) * invCell)));
+      for (let r = r0; r <= r1; r++) {
+        const rowOff = r * cols;
+        for (let c = c0; c <= c1; c++) {
+          const ci = rowOff + c;
+          cellIndices[cursor[ci]++] = i;
+        }
+      }
+    }
+    grid = {
+      minX: gMinX,
+      minZ: gMinZ,
+      maxX: gMaxX,
+      maxZ: gMaxZ,
+      cols,
+      rows,
+      invCell,
+      cellOffsets,
+      cellIndices,
+      visitStamp: new Uint32Array(aabbCount),
+      stamp: 0,
+    };
+  }
+
+  cached = { length: colliders.length, aabbs, aabbCount, slopes, grid };
   colliderCache.set(colliders, cached);
   return cached;
+}
+
+function getSpatialGrid(arena) {
+  const colliders = arena?.colliders;
+  if (!colliders || !arena.bounds) return null;
+  let g = spatialCache.get(colliders);
+  if (g && g.length === colliders.length) return g;
+  const halfX = arena.bounds + 1;
+  const halfZ = (arena.depth ?? arena.bounds) + 1;
+  const invCell = 1 / MOVE_CELL;
+  const cols = Math.max(1, Math.ceil((halfX * 2) * invCell));
+  const rows = Math.max(1, Math.ceil((halfZ * 2) * invCell));
+  const cells = Array.from({ length: cols * rows }, () => []);
+  const rampCells = Array.from({ length: cols * rows }, () => []);
+  const ramps = [];
+  for (let i = 0; i < colliders.length; i++) {
+    const b = colliders[i];
+    if (b.slope) ramps.push(b);
+    const c0 = Math.max(0, Math.min(cols - 1, Math.floor((b.min.x - MOVE_PAD + halfX) * invCell)));
+    const c1 = Math.max(0, Math.min(cols - 1, Math.floor((b.max.x + MOVE_PAD + halfX) * invCell)));
+    const r0 = Math.max(0, Math.min(rows - 1, Math.floor((b.min.z - MOVE_PAD + halfZ) * invCell)));
+    const r1 = Math.max(0, Math.min(rows - 1, Math.floor((b.max.z + MOVE_PAD + halfZ) * invCell)));
+    for (let r = r0; r <= r1; r++) {
+      const rowOff = r * cols;
+      for (let c = c0; c <= c1; c++) {
+        const ci = rowOff + c;
+        cells[ci].push(b);
+        if (b.slope) rampCells[ci].push(b);
+      }
+    }
+  }
+  g = { length: colliders.length, halfX, halfZ, invCell, cols, rows, cells, rampCells, ramps };
+  spatialCache.set(colliders, g);
+  return g;
+}
+
+function spatialCellIdx(g, x, z) {
+  const cx = Math.max(0, Math.min(g.cols - 1, Math.floor((x + g.halfX) * g.invCell)));
+  const cz = Math.max(0, Math.min(g.rows - 1, Math.floor((z + g.halfZ) * g.invCell)));
+  return cz * g.cols + cx;
+}
+
+export function prewarmPhysics(arena) {
+  if (!arena?.colliders) return;
+  getCachedColliders(arena.colliders);
+  getSpatialGrid(arena);
 }
 
 // Return the distance to the first surface. Green lights and painted markings
@@ -59,49 +184,126 @@ export function wallDistance(colliders, origin, dir, limit = 100) {
     if (tFloor >= 0 && tFloor < best) best = tFloor;
   }
 
-  const { aabbs, aabbCount, slopes } = getCachedColliders(colliders);
-  for (let i = 0, k = 0; i < aabbCount; i++, k += 6) {
-    const minX = aabbs[k],
-      minY = aabbs[k + 1],
-      minZ = aabbs[k + 2],
-      maxX = aabbs[k + 3],
-      maxY = aabbs[k + 4],
-      maxZ = aabbs[k + 5];
-
-    let tmin, tmax;
+  const { aabbs, aabbCount, slopes, grid } = getCachedColliders(colliders);
+  if (aabbCount > 0 && grid) {
+    // Clip ray against 2D grid bounds [minX, maxX] x [minZ, maxZ]
+    let tEntry = 0,
+      tExit = best;
+    let gridHit = true;
     if (invX !== 0) {
-      const tx1 = (minX - ox) * invX;
-      const tx2 = (maxX - ox) * invX;
-      tmin = tx1 < tx2 ? tx1 : tx2;
-      tmax = tx1 > tx2 ? tx1 : tx2;
-    } else if (ox < minX || ox > maxX) continue;
-    else {
-      tmin = -Infinity;
-      tmax = Infinity;
+      const tx1 = (grid.minX - ox) * invX;
+      const tx2 = (grid.maxX - ox) * invX;
+      const tmin = tx1 < tx2 ? tx1 : tx2;
+      const tmax = tx1 > tx2 ? tx1 : tx2;
+      if (tmin > tEntry) tEntry = tmin;
+      if (tmax < tExit) tExit = tmax;
+    } else if (ox < grid.minX || ox > grid.maxX) {
+      gridHit = false;
+    }
+    if (gridHit) {
+      if (invZ !== 0) {
+        const tz1 = (grid.minZ - oz) * invZ;
+        const tz2 = (grid.maxZ - oz) * invZ;
+        const tmin = tz1 < tz2 ? tz1 : tz2;
+        const tmax = tz1 > tz2 ? tz1 : tz2;
+        if (tmin > tEntry) tEntry = tmin;
+        if (tmax < tExit) tExit = tmax;
+      } else if (oz < grid.minZ || oz > grid.maxZ) {
+        gridHit = false;
+      }
     }
 
-    if (invY !== 0) {
-      const ty1 = (minY - oy) * invY;
-      const ty2 = (maxY - oy) * invY;
-      const nmin = ty1 < ty2 ? ty1 : ty2;
-      const nmax = ty1 > ty2 ? ty1 : ty2;
-      if (nmin > tmin) tmin = nmin;
-      if (nmax < tmax) tmax = nmax;
-    } else if (oy < minY || oy > maxY) continue;
-    if (tmax < tmin || tmax < 0 || tmin >= best) continue;
+    if (gridHit && tExit >= tEntry && tEntry < best) {
+      let stamp = (grid.stamp + 1) >>> 0;
+      if (stamp === 0) {
+        grid.visitStamp.fill(0);
+        stamp = 1;
+      }
+      grid.stamp = stamp;
+      const visitStamp = grid.visitStamp;
+      const cellOffsets = grid.cellOffsets;
+      const cellIndices = grid.cellIndices;
+      const cols = grid.cols;
+      const rows = grid.rows;
 
-    if (invZ !== 0) {
-      const tz1 = (minZ - oz) * invZ;
-      const tz2 = (maxZ - oz) * invZ;
-      const nmin = tz1 < tz2 ? tz1 : tz2;
-      const nmax = tz1 > tz2 ? tz1 : tz2;
-      if (nmin > tmin) tmin = nmin;
-      if (nmax < tmax) tmax = nmax;
-    } else if (oz < minZ || oz > maxZ) continue;
-    if (tmax < tmin || tmax < 0) continue;
+      const sx = ox + dx * tEntry;
+      const sz = oz + dz * tEntry;
+      let cx = Math.max(0, Math.min(cols - 1, Math.floor((sx - grid.minX) * grid.invCell)));
+      let cz = Math.max(0, Math.min(rows - 1, Math.floor((sz - grid.minZ) * grid.invCell)));
 
-    const tHit = tmin >= 0 ? tmin : tmax;
-    if (tHit < best) best = tHit;
+      const stepX = invX !== 0 ? (dx > 0 ? 1 : -1) : 0;
+      const stepZ = invZ !== 0 ? (dz > 0 ? 1 : -1) : 0;
+      const tDeltaX = stepX !== 0 ? Math.abs(RAY_CELL * invX) : Infinity;
+      const tDeltaZ = stepZ !== 0 ? Math.abs(RAY_CELL * invZ) : Infinity;
+      let tMaxX =
+        stepX !== 0 ? tEntry + (grid.minX + (stepX > 0 ? cx + 1 : cx) * RAY_CELL - sx) * invX : Infinity;
+      let tMaxZ =
+        stepZ !== 0 ? tEntry + (grid.minZ + (stepZ > 0 ? cz + 1 : cz) * RAY_CELL - sz) * invZ : Infinity;
+
+      while (cx >= 0 && cx < cols && cz >= 0 && cz < rows) {
+        const ci = cz * cols + cx;
+        const end = cellOffsets[ci + 1];
+        for (let p = cellOffsets[ci]; p < end; p++) {
+          const idx = cellIndices[p];
+          if (visitStamp[idx] === stamp) continue;
+          visitStamp[idx] = stamp;
+
+          const k = idx * 6;
+          const minX = aabbs[k],
+            minY = aabbs[k + 1],
+            minZ = aabbs[k + 2],
+            maxX = aabbs[k + 3],
+            maxY = aabbs[k + 4],
+            maxZ = aabbs[k + 5];
+
+          let tmin, tmax;
+          if (invX !== 0) {
+            const tx1 = (minX - ox) * invX;
+            const tx2 = (maxX - ox) * invX;
+            tmin = tx1 < tx2 ? tx1 : tx2;
+            tmax = tx1 > tx2 ? tx1 : tx2;
+          } else if (ox < minX || ox > maxX) continue;
+          else {
+            tmin = -Infinity;
+            tmax = Infinity;
+          }
+
+          if (invY !== 0) {
+            const ty1 = (minY - oy) * invY;
+            const ty2 = (maxY - oy) * invY;
+            const nmin = ty1 < ty2 ? ty1 : ty2;
+            const nmax = ty1 > ty2 ? ty1 : ty2;
+            if (nmin > tmin) tmin = nmin;
+            if (nmax < tmax) tmax = nmax;
+          } else if (oy < minY || oy > maxY) continue;
+          if (tmax < tmin || tmax < 0 || tmin >= best) continue;
+
+          if (invZ !== 0) {
+            const tz1 = (minZ - oz) * invZ;
+            const tz2 = (maxZ - oz) * invZ;
+            const nmin = tz1 < tz2 ? tz1 : tz2;
+            const nmax = tz1 > tz2 ? tz1 : tz2;
+            if (nmin > tmin) tmin = nmin;
+            if (nmax < tmax) tmax = nmax;
+          } else if (oz < minZ || oz > maxZ) continue;
+          if (tmax < tmin || tmax < 0) continue;
+
+          const tHit = tmin >= 0 ? tmin : tmax;
+          if (tHit < best) best = tHit;
+        }
+
+        if (stepX === 0 && stepZ === 0) break;
+        if (tMaxX < tMaxZ) {
+          if (tMaxX >= best || tMaxX > tExit) break;
+          cx += stepX;
+          tMaxX += tDeltaX;
+        } else {
+          if (tMaxZ >= best || tMaxZ > tExit) break;
+          cz += stepZ;
+          tMaxZ += tDeltaZ;
+        }
+      }
+    }
   }
 
   if (slopes.length) {
@@ -209,7 +411,10 @@ function contains(box, pos, r) {
 // Collision uses the leading edge. A planted shoe instead samples the plane
 // beneath its ankle, including the small blend region at the landing.
 export function supportingRamp(arena, pos) {
-  for (const b of arena.colliders) {
+  const g = getSpatialGrid(arena);
+  const list = g ? g.rampCells[spatialCellIdx(g, pos.x, pos.z)] : arena.colliders;
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
     if (!b.slope || !contains(b, pos, 0.36)) continue;
     if (Math.abs(pos.y - topAt(b, pos, 0.36)) < 0.12) return b;
   }
@@ -217,14 +422,20 @@ export function supportingRamp(arena, pos) {
 }
 export function ceilingAt(arena, pos, r = 0.36) {
   let ceiling = Infinity;
-  for (const box of arena.colliders) {
+  const g = r <= MOVE_PAD ? getSpatialGrid(arena) : null;
+  const list = g ? g.cells[spatialCellIdx(g, pos.x, pos.z)] : arena.colliders;
+  for (let i = 0; i < list.length; i++) {
+    const box = list[i];
     if (box.min.y > pos.y && contains(box, pos, r)) ceiling = Math.min(ceiling, box.min.y);
   }
   return ceiling - HEADROOM;
 }
 export function floorAt(arena, pos, r = 0.36) {
   let floor = 0;
-  for (const box of arena.colliders) {
+  const g = r <= MOVE_PAD ? getSpatialGrid(arena) : null;
+  const list = g ? g.cells[spatialCellIdx(g, pos.x, pos.z)] : arena.colliders;
+  for (let i = 0; i < list.length; i++) {
+    const box = list[i];
     if (box.min.y > 0.001 && box.min.y > pos.y + 0.001) continue;
     if (contains(box, pos, r)) floor = Math.max(floor, topAt(box, pos, r));
   }
@@ -238,10 +449,12 @@ export function stepGrenade(g, arena, dt) {
   g.vel.y -= 19.5 * dt;
   const limitX = arena.bounds - r;
   const limitZ = (arena.depth ?? arena.bounds) - r;
+  const grid = getSpatialGrid(arena);
 
   // Sweep X, Z, Y sequentially against arena boundaries, cover boxes, and ramp slopes.
   for (const axis of ['x', 'z', 'y']) {
     const prev = g.pos[axis];
+    const stepDist = Math.abs(g.vel[axis] * dt);
     g.pos[axis] += g.vel[axis] * dt;
     if (axis === 'x' && Math.abs(g.pos.x) > limitX) {
       g.pos.x = Math.sign(g.pos.x) * limitX;
@@ -259,7 +472,12 @@ export function stepGrenade(g, arena, dt) {
       g.vel.z *= 0.84;
     }
 
-    for (const box of arena.colliders) {
+    const boxes =
+      grid && stepDist + r <= MOVE_PAD
+        ? grid.cells[spatialCellIdx(grid, g.pos.x, g.pos.z)]
+        : arena.colliders;
+    for (let bi = 0; bi < boxes.length; bi++) {
+      const box = boxes[bi];
       if (
         g.pos.x < box.min.x - r ||
         g.pos.x > box.max.x + r ||
@@ -308,13 +526,19 @@ export function stepGrenade(g, arena, dt) {
 // Sweep the whole step along each axis. Check both ends of the body so the
 // same footprint can pass underneath a deck or travel along its upper face.
 export function move(pos, dx, dz, arena, r = 0.36, follow = true) {
+  const grid = getSpatialGrid(arena);
   for (const axis of ['x', 'z']) {
     const diff = axis === 'x' ? dx : dz;
     if (!diff) continue;
     const side = axis === 'x' ? 'z' : 'x';
     const limit = axis === 'z' ? (arena.depth ?? arena.bounds) : arena.bounds;
     let dest = clamp(pos[axis] + diff, -limit + r, limit - r);
-    for (const box of arena.colliders) {
+    const useGrid = grid && Math.abs(diff) + r <= MOVE_PAD;
+    const cellIdx = useGrid ? spatialCellIdx(grid, pos.x, pos.z) : -1;
+    const boxes = useGrid ? grid.cells[cellIdx] : arena.colliders;
+    const ramps = useGrid ? grid.rampCells[cellIdx] : arena.colliders;
+    for (let bi = 0; bi < boxes.length; bi++) {
+      const box = boxes[bi];
       if (
         pos.y >= box.max.y - 0.001 ||
         pos.y + HEADROOM <= box.min.y + 0.0001 ||
@@ -328,19 +552,23 @@ export function move(pos, dx, dz, arena, r = 0.36, follow = true) {
         if (pos.y >= topAt(box, pos, r) - 0.001) continue;
       }
       // Entering a landing while the leading edge is still on its ramp.
-      if (
-        box.deck &&
-        pos.y >= box.max.y - 0.18 &&
-        arena.colliders.some(
-          (b) =>
+      if (box.deck && pos.y >= box.max.y - 0.18) {
+        let onRamp = false;
+        for (let ri = 0; ri < ramps.length; ri++) {
+          const b = ramps[ri];
+          if (
             b.slope?.axis === axis &&
             b.slope.grade * diff > 0 &&
             Math.abs(b.max.y - box.max.y) < 0.001 &&
             contains(b, pos, r) &&
-            topAt(b, pos, r) >= box.max.y - 0.18,
-        )
-      )
-        continue;
+            topAt(b, pos, r) >= box.max.y - 0.18
+          ) {
+            onRamp = true;
+            break;
+          }
+        }
+        if (onRamp) continue;
+      }
       dest = edge;
     }
     pos[axis] = dest;
@@ -510,4 +738,26 @@ export class Navigation {
     }
     return this.points[best];
   }
+}
+
+export function getCachedNavigation(arena) {
+  const key = arena?.id;
+  if (key && navCache.has(key)) {
+    const nav = navCache.get(key);
+    navCache.delete(key);
+    navCache.set(key, nav);
+    nav.last = -1;
+    nav.target = null;
+    nav.distance.fill(32000);
+    return nav;
+  }
+  const nav = new Navigation(arena);
+  if (key) {
+    if (navCache.size >= 4) {
+      const oldest = navCache.keys().next().value;
+      navCache.delete(oldest);
+    }
+    navCache.set(key, nav);
+  }
+  return nav;
 }

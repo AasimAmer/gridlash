@@ -35,8 +35,11 @@ const _w0 = new V(),
   _w1 = new V(),
   _w2 = new V(),
   _w3 = new V(),
-  _w6 = new V();
+  _w6 = new V(),
+  _camFwd = new V();
 const _shadowDummy = new T.Object3D();
+const skyTexCache = new Map();
+let sharedCoronaTex = null;
 
 function createGrenadeMesh() {
   const g = new T.Group();
@@ -405,154 +408,215 @@ function batchMap(group) {
   );
 }
 
+// Prune empty static wrappers, precompute bounding spheres, and freeze static local matrices
+// so Three.js skips redundant per-frame matrix multiplications on the static arena graph.
+function freezeStaticGroup(group) {
+  const u = group.userData || {};
+  const dynamicRoots = new Set();
+  if (u.hoist) dynamicRoots.add(u.hoist);
+  if (u.rotor) dynamicRoots.add(u.rotor);
+  if (u.rotor2) dynamicRoots.add(u.rotor2);
+  if (u.orbitalRing) dynamicRoots.add(u.orbitalRing);
+  if (u.atmosphere) dynamicRoots.add(u.atmosphere);
+  if (u.drones) for (const d of u.drones) dynamicRoots.add(d.mesh);
+
+  const isDynamicBranch = (obj) => {
+    if (obj.userData?.moving || dynamicRoots.has(obj)) return true;
+    for (let i = 0; i < obj.children.length; i++) {
+      if (isDynamicBranch(obj.children[i])) return true;
+    }
+    return false;
+  };
+
+  // Prune empty non-moving Groups left behind after geometry merging.
+  for (let i = group.children.length - 1; i >= 0; i--) {
+    const ch = group.children[i];
+    if (ch.isGroup && ch.children.length === 0 && !isDynamicBranch(ch)) {
+      ch.removeFromParent();
+    }
+  }
+
+  group.updateMatrixWorld(true);
+  let frozenCount = 0;
+  const freeze = (obj, ancestorDynamic) => {
+    const dyn = ancestorDynamic || obj.userData?.moving || dynamicRoots.has(obj);
+    if (!dyn) {
+      if (obj.geometry && !obj.geometry.boundingSphere) obj.geometry.computeBoundingSphere();
+      obj.matrixAutoUpdate = false;
+      obj.updateMatrix();
+      frozenCount++;
+    }
+    for (let i = 0; i < obj.children.length; i++) {
+      freeze(obj.children[i], dyn);
+    }
+  };
+  freeze(group, false);
+  group.userData.frozenStaticNodes = frozenCount;
+}
+
 // Bake a rich cinematic sci-fi sky dome with directional sun Mie halo, sculpted clouds,
 // subtle orbital atmosphere detail, and zero per-frame shader overhead.
 function sky(id, sunPos, skyW = 2048, skyH = 1024) {
-  const palette = {
-    grid: ['#06216b', '#1b6be0', '#8cd8ff', '#eafaff', '#1f3556'],
-    relay: ['#12123c', '#333078', '#7d72b8', '#cfc0e8', '#2b2d52'],
-    foundry: ['#0d243b', '#2b5474', '#d07a42', '#ffdca2', '#1d2d3a'],
-    citadel: ['#061c3a', '#0f4c7d', '#5ec8e8', '#e6fbff', '#1a334a'],
-  }[id];
-  const sx = skyW / 2048;
-  const sy = skyH / 1024;
-  const c = document.createElement('canvas');
-  c.width = skyW;
-  c.height = skyH;
-  const ctx = c.getContext('2d'),
-    grad = ctx.createLinearGradient(0, 0, 0, skyH);
-  grad.addColorStop(0, palette[0]);
-  grad.addColorStop(0.24, palette[1]);
-  grad.addColorStop(0.44, palette[2]);
-  grad.addColorStop(0.515, palette[3]);
-  grad.addColorStop(0.62, palette[4]);
-  grad.addColorStop(1, palette[4]);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, skyW, skyH);
-
-  let seed = id === 'relay' ? 1941 : id === 'foundry' ? 3017 : 773;
-  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
-
-  // Relay twilight starfield + subtle orbital atmosphere band in upper hemisphere.
-  if (id === 'relay') {
-    const stars = Math.round(200 * Math.max(0.4, sx));
-    for (let i = 0; i < stars; i++) {
-      const px = random() * skyW;
-      const py = (16 + random() * 310) * sy;
-      const r = Math.max(0.5, (0.45 + random() * 0.75) * sx);
-      ctx.fillStyle = random() > 0.35 ? 'rgba(220,238,255,0.48)' : 'rgba(190,170,255,0.52)';
-      ctx.beginPath();
-      ctx.arc(px, py, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else if (id === 'grid') {
-    ctx.save();
-    ctx.strokeStyle = 'rgba(180,235,255,0.16)';
-    ctx.lineWidth = Math.max(1, 2.2 * sx);
-    ctx.beginPath();
-    ctx.moveTo(0, 210 * sy);
-    ctx.bezierCurveTo(640 * sx, 92 * sy, 1408 * sx, 320 * sy, skyW, 210 * sy);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Directional solar Mie scattering glow aligned with sunPos on Three.js SphereGeometry UVs.
   const dir = new V(...sunPos).normalize();
-  const uSun = (0.5 - Math.atan2(dir.z, dir.x) / (Math.PI * 2) + 1) % 1;
-  const vSun = Math.acos(Math.max(-1, Math.min(1, dir.y))) / Math.PI;
-  const sunX = uSun * skyW;
-  const sunY = vSun * skyH;
-  const glowTint =
-    id === 'foundry'
-      ? ['rgba(255,244,210,0.95)', 'rgba(255,180,96,0.44)', 'rgba(255,120,42,0.12)', 'rgba(255,120,42,0)']
-      : id === 'relay'
-        ? ['rgba(248,232,255,0.9)', 'rgba(176,120,255,0.38)', 'rgba(72,220,255,0.14)', 'rgba(72,220,255,0)']
-        : ['rgba(255,252,240,0.95)', 'rgba(180,234,255,0.38)', 'rgba(84,186,255,0.10)', 'rgba(84,186,255,0)'];
-  for (const shift of [-skyW, 0, skyW]) {
-    const sg = ctx.createRadialGradient(sunX + shift, sunY, 6 * sx, sunX + shift, sunY, 440 * sx);
-    sg.addColorStop(0, glowTint[0]);
-    sg.addColorStop(0.14, glowTint[1]);
-    sg.addColorStop(0.48, glowTint[2]);
-    sg.addColorStop(1, glowTint[3]);
-    ctx.fillStyle = sg;
-    ctx.fillRect(0, 0, skyW, Math.ceil(620 * sy));
-  }
+  const skyKey = `${id}:${skyW}`;
+  let t = skyTexCache.get(skyKey);
+  if (t) {
+    skyTexCache.delete(skyKey);
+    skyTexCache.set(skyKey, t);
+  } else {
+    const palette = {
+      grid: ['#06216b', '#1b6be0', '#8cd8ff', '#eafaff', '#1f3556'],
+      relay: ['#12123c', '#333078', '#7d72b8', '#cfc0e8', '#2b2d52'],
+      foundry: ['#0d243b', '#2b5474', '#d07a42', '#ffdca2', '#1d2d3a'],
+      citadel: ['#061c3a', '#0f4c7d', '#5ec8e8', '#e6fbff', '#1a334a'],
+    }[id];
+    const sx = skyW / 2048;
+    const sy = skyH / 1024;
+    const c = document.createElement('canvas');
+    c.width = skyW;
+    c.height = skyH;
+    const ctx = c.getContext('2d'),
+      grad = ctx.createLinearGradient(0, 0, 0, skyH);
+    grad.addColorStop(0, palette[0]);
+    grad.addColorStop(0.24, palette[1]);
+    grad.addColorStop(0.44, palette[2]);
+    grad.addColorStop(0.515, palette[3]);
+    grad.addColorStop(0.62, palette[4]);
+    grad.addColorStop(1, palette[4]);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, skyW, skyH);
 
-  // Sculpted two-tone clouds: luminous sunlit tops over cool/moody shaded undersides.
-  const makePuff = (inner, mid) => {
-    const layer = document.createElement('canvas');
-    const ps = Math.max(32, Math.round(128 * sx));
-    layer.width = layer.height = ps;
-    const half = ps * 0.5;
-    const l = layer.getContext('2d'),
-      cloud = l.createRadialGradient(half, half, 0, half, half, half);
-    cloud.addColorStop(0, inner);
-    cloud.addColorStop(0.48, mid);
-    cloud.addColorStop(1, 'rgba(0,0,0,0)');
-    l.fillStyle = cloud;
-    l.fillRect(0, 0, ps, ps);
-    return layer;
-  };
-  const litPuff = makePuff(
-    id === 'foundry'
-      ? 'rgba(255,222,174,0.72)'
-      : id === 'relay'
-        ? 'rgba(216,184,255,0.58)'
-        : 'rgba(255,255,255,0.76)',
-    id === 'foundry'
-      ? 'rgba(255,168,104,0.34)'
-      : id === 'relay'
-        ? 'rgba(116,220,255,0.24)'
-        : 'rgba(218,242,255,0.36)',
-  );
-  const darkPuff = makePuff(
-    id === 'foundry'
-      ? 'rgba(32,54,74,0.56)'
-      : id === 'relay'
-        ? 'rgba(22,16,66,0.58)'
-        : 'rgba(46,92,158,0.40)',
-    id === 'foundry'
-      ? 'rgba(42,66,88,0.22)'
-      : id === 'relay'
-        ? 'rgba(48,30,112,0.22)'
-        : 'rgba(66,120,188,0.16)',
-  );
-  const cloudPuffs = Math.round(44 * Math.max(0.55, sx));
-  for (let i = 0; i < 32; i++) {
-    const x = random() * skyW,
-      y = (110 + random() * 335) * sy;
-    for (let j = 0; j < cloudPuffs; j++) {
-      const u = random() - 0.5,
-        w = (32 + random() * 150) * sx,
-        h = w * (0.24 + 0.42 * random());
-      const ox = x + u * 320 * sx - w / 2,
-        oy = y + random() * 28 * sy - h * (1 - Math.abs(u));
-      const a = 0.036 + random() * 0.075;
-      ctx.globalAlpha = a * 0.78;
-      for (const shift of [-skyW, 0, skyW]) ctx.drawImage(darkPuff, ox + shift, oy + h * 0.22, w, h * 0.9);
-      ctx.globalAlpha = a;
-      for (const shift of [-skyW, 0, skyW]) ctx.drawImage(litPuff, ox + shift, oy, w, h);
+    let seed = id === 'relay' ? 1941 : id === 'foundry' ? 3017 : 773;
+    const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+
+    // Relay twilight starfield + subtle orbital atmosphere band in upper hemisphere.
+    if (id === 'relay') {
+      const stars = Math.round(200 * Math.max(0.4, sx));
+      for (let i = 0; i < stars; i++) {
+        const px = random() * skyW;
+        const py = (16 + random() * 310) * sy;
+        const r = Math.max(0.5, (0.45 + random() * 0.75) * sx);
+        ctx.fillStyle = random() > 0.35 ? 'rgba(220,238,255,0.48)' : 'rgba(190,170,255,0.52)';
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (id === 'grid') {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(180,235,255,0.16)';
+      ctx.lineWidth = Math.max(1, 2.2 * sx);
+      ctx.beginPath();
+      ctx.moveTo(0, 210 * sy);
+      ctx.bezierCurveTo(640 * sx, 92 * sy, 1408 * sx, 320 * sy, skyW, 210 * sy);
+      ctx.stroke();
+      ctx.restore();
     }
+
+    // Directional solar Mie scattering glow aligned with sunPos on Three.js SphereGeometry UVs.
+    const uSun = (0.5 - Math.atan2(dir.z, dir.x) / (Math.PI * 2) + 1) % 1;
+    const vSun = Math.acos(Math.max(-1, Math.min(1, dir.y))) / Math.PI;
+    const sunX = uSun * skyW;
+    const sunY = vSun * skyH;
+    const glowTint =
+      id === 'foundry'
+        ? ['rgba(255,244,210,0.95)', 'rgba(255,180,96,0.44)', 'rgba(255,120,42,0.12)', 'rgba(255,120,42,0)']
+        : id === 'relay'
+          ? ['rgba(248,232,255,0.9)', 'rgba(176,120,255,0.38)', 'rgba(72,220,255,0.14)', 'rgba(72,220,255,0)']
+          : ['rgba(255,252,240,0.95)', 'rgba(180,234,255,0.38)', 'rgba(84,186,255,0.10)', 'rgba(84,186,255,0)'];
+    for (const shift of [-skyW, 0, skyW]) {
+      const sg = ctx.createRadialGradient(sunX + shift, sunY, 6 * sx, sunX + shift, sunY, 440 * sx);
+      sg.addColorStop(0, glowTint[0]);
+      sg.addColorStop(0.14, glowTint[1]);
+      sg.addColorStop(0.48, glowTint[2]);
+      sg.addColorStop(1, glowTint[3]);
+      ctx.fillStyle = sg;
+      ctx.fillRect(0, 0, skyW, Math.ceil(620 * sy));
+    }
+
+    // Sculpted two-tone clouds: luminous sunlit tops over cool/moody shaded undersides.
+    const makePuff = (inner, mid) => {
+      const layer = document.createElement('canvas');
+      const ps = Math.max(32, Math.round(128 * sx));
+      layer.width = layer.height = ps;
+      const half = ps * 0.5;
+      const l = layer.getContext('2d'),
+        cloud = l.createRadialGradient(half, half, 0, half, half, half);
+      cloud.addColorStop(0, inner);
+      cloud.addColorStop(0.48, mid);
+      cloud.addColorStop(1, 'rgba(0,0,0,0)');
+      l.fillStyle = cloud;
+      l.fillRect(0, 0, ps, ps);
+      return layer;
+    };
+    const litPuff = makePuff(
+      id === 'foundry'
+        ? 'rgba(255,222,174,0.72)'
+        : id === 'relay'
+          ? 'rgba(216,184,255,0.58)'
+          : 'rgba(255,255,255,0.76)',
+      id === 'foundry'
+        ? 'rgba(255,168,104,0.34)'
+        : id === 'relay'
+          ? 'rgba(116,220,255,0.24)'
+          : 'rgba(218,242,255,0.36)',
+    );
+    const darkPuff = makePuff(
+      id === 'foundry'
+        ? 'rgba(32,54,74,0.56)'
+        : id === 'relay'
+          ? 'rgba(22,16,66,0.58)'
+          : 'rgba(46,92,158,0.40)',
+      id === 'foundry'
+        ? 'rgba(42,66,88,0.22)'
+        : id === 'relay'
+          ? 'rgba(48,30,112,0.22)'
+          : 'rgba(66,120,188,0.16)',
+    );
+    const cloudPuffs = Math.round(44 * Math.max(0.55, sx));
+    for (let i = 0; i < 32; i++) {
+      const x = random() * skyW,
+        y = (110 + random() * 335) * sy;
+      for (let j = 0; j < cloudPuffs; j++) {
+        const u = random() - 0.5,
+          w = (32 + random() * 150) * sx,
+          h = w * (0.24 + 0.42 * random());
+        const ox = x + u * 320 * sx - w / 2,
+          oy = y + random() * 28 * sy - h * (1 - Math.abs(u));
+        const a = 0.036 + random() * 0.075;
+        ctx.globalAlpha = a * 0.78;
+        for (const shift of [-skyW, 0, skyW]) ctx.drawImage(darkPuff, ox + shift, oy + h * 0.22, w, h * 0.9);
+        ctx.globalAlpha = a;
+        for (const shift of [-skyW, 0, skyW]) ctx.drawImage(litPuff, ox + shift, oy, w, h);
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    // Crisp subtle sci-fi horizon glow band separates distant skyline towers cleanly.
+    const hg = ctx.createLinearGradient(0, 445 * sy, 0, 560 * sy);
+    hg.addColorStop(0, 'rgba(0,0,0,0)');
+    hg.addColorStop(
+      0.55,
+      id === 'foundry'
+        ? 'rgba(255,196,126,0.34)'
+        : id === 'relay'
+          ? 'rgba(130,224,255,0.26)'
+          : 'rgba(160,236,255,0.28)',
+    );
+    hg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = hg;
+    ctx.fillRect(0, 445 * sy, skyW, Math.ceil(115 * sy));
+
+    t = new T.CanvasTexture(c);
+    t.colorSpace = T.SRGBColorSpace;
+    t.userData = { shared: true };
+    if (skyTexCache.size >= 4) {
+      const oldestKey = skyTexCache.keys().next().value;
+      skyTexCache.get(oldestKey)?.dispose();
+      skyTexCache.delete(oldestKey);
+    }
+    skyTexCache.set(skyKey, t);
   }
-  ctx.globalAlpha = 1;
 
-  // Crisp subtle sci-fi horizon glow band separates distant skyline towers cleanly.
-  const hg = ctx.createLinearGradient(0, 445 * sy, 0, 560 * sy);
-  hg.addColorStop(0, 'rgba(0,0,0,0)');
-  hg.addColorStop(
-    0.55,
-    id === 'foundry'
-      ? 'rgba(255,196,126,0.34)'
-      : id === 'relay'
-        ? 'rgba(130,224,255,0.26)'
-        : 'rgba(160,236,255,0.28)',
-  );
-  hg.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = hg;
-  ctx.fillRect(0, 445 * sy, skyW, Math.ceil(115 * sy));
-
-  const t = new T.CanvasTexture(c);
-  t.colorSpace = T.SRGBColorSpace;
   const segsW = skyW <= 512 ? 20 : skyW <= 1024 ? 28 : 40;
   const segsH = skyW <= 512 ? 14 : skyW <= 1024 ? 20 : 32;
   const dome = new T.Mesh(
@@ -564,19 +628,22 @@ function sky(id, sunPos, skyW = 2048, skyH = 1024) {
 
   // HDR optical solar corona disc triggers gentle realistic sky bloom when looking toward the sun!
   const theme = ARENA_THEMES[id];
-  const sc = document.createElement('canvas');
-  sc.width = sc.height = 128;
-  const sctx = sc.getContext('2d');
-  const srad = sctx.createRadialGradient(64, 64, 0, 64, 64, 64);
-  srad.addColorStop(0, 'rgba(255,255,255,1)');
-  srad.addColorStop(0.18, 'rgba(255,255,255,0.72)');
-  srad.addColorStop(0.45, 'rgba(255,255,255,0.18)');
-  srad.addColorStop(1, 'rgba(255,255,255,0)');
-  sctx.fillStyle = srad;
-  sctx.fillRect(0, 0, 128, 128);
-  const coronaTex = new T.CanvasTexture(sc);
+  if (!sharedCoronaTex) {
+    const sc = document.createElement('canvas');
+    sc.width = sc.height = 128;
+    const sctx = sc.getContext('2d');
+    const srad = sctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    srad.addColorStop(0, 'rgba(255,255,255,1)');
+    srad.addColorStop(0.18, 'rgba(255,255,255,0.72)');
+    srad.addColorStop(0.45, 'rgba(255,255,255,0.18)');
+    srad.addColorStop(1, 'rgba(255,255,255,0)');
+    sctx.fillStyle = srad;
+    sctx.fillRect(0, 0, 128, 128);
+    sharedCoronaTex = new T.CanvasTexture(sc);
+    sharedCoronaTex.userData = { shared: true };
+  }
   const coronaMat = new T.SpriteMaterial({
-    map: coronaTex,
+    map: sharedCoronaTex,
     color: new T.Color(theme.coronaColor).multiplyScalar(2.4),
     blending: T.AdditiveBlending,
     depthWrite: false,
@@ -586,6 +653,8 @@ function sky(id, sunPos, skyW = 2048, skyH = 1024) {
   const corona = new T.Sprite(coronaMat);
   corona.position.copy(dir).multiplyScalar(118);
   corona.scale.setScalar(theme.coronaScale);
+  corona.matrixAutoUpdate = false;
+  corona.updateMatrix();
   dome.add(corona);
   dome.userData.corona = corona;
   return dome;
@@ -695,7 +764,9 @@ function disposeMap(map) {
     if (m.roughnessMap) texs.add(m.roughnessMap);
     m.dispose();
   }
-  for (const t of texs) t?.dispose();
+  for (const t of texs) {
+    if (t && !t.userData?.shared) t.dispose();
+  }
 }
 
 function makeContact() {
@@ -755,21 +826,38 @@ export class ArenaView {
     sun.shadow.bias = -0.00015;
     sun.shadow.radius = 2.2;
     this.fill = new T.HemisphereLight(0x7ec2ff, 0x263c5a, 0.66);
+    this.fill.matrixAutoUpdate = false;
+    this.fill.updateMatrix();
     this.rim = new T.DirectionalLight(0x32d4ff, 0.58);
     this.rim.position.set(24, 14, -22);
+    this.rim.matrixAutoUpdate = false;
+    this.rim.updateMatrix();
     world.add(sun, sun.target, this.fill, this.rim);
 
     // First-person viewmodel lights synced dynamically to each arena's sci-fi palette.
     this.overlayKey = new T.DirectionalLight(0xfff4e4, 2.15);
     this.overlayKey.position.set(-2, 5, 2);
+    this.overlayKey.matrixAutoUpdate = false;
+    this.overlayKey.updateMatrix();
     this.overlayRim = new T.DirectionalLight(0x34d8ff, 1.65);
     this.overlayRim.position.set(4, 3, -4);
+    this.overlayRim.matrixAutoUpdate = false;
+    this.overlayRim.updateMatrix();
     this.overlayFill = new T.HemisphereLight(0xb8dcff, 0x304a6c, 0.92);
+    this.overlayFill.matrixAutoUpdate = false;
+    this.overlayFill.updateMatrix();
     overlay.add(this.overlayKey, this.overlayRim, this.overlayFill);
 
-    // Populate the six cached rigs before play so first selection costs
-    // the same as a subsequent draw.
-    this.weapons = Object.fromEntries(WEAPON_IDS.map((id) => [id, batchWeapon(createViewWeapon(id))]));
+    this.bakedMaps = new Map();
+    this.bakedMapKey = null;
+
+    // Build weapon rigs lazily on demand + stagger background prewarm 1 per idle slice
+    // (or eagerly in chunked slices during the match loading screen!).
+    this.weapons = {};
+    this._prewarmQueue = [...WEAPON_IDS];
+    this._ambientAccum = 1;
+    this._frameCounter = 0;
+    this.scheduleWeaponPrewarm();
     this.remoteWeapons = new Map();
     this.exitPose = { position: new V(), rotation: new T.Euler() };
     // The growing opening writes depth only, revealing the already rendered
@@ -848,22 +936,65 @@ export class ArenaView {
     this.postfx?.ensureTargets();
     this.drsCooldown = Math.max(this.drsCooldown || 0, 1.5);
   }
+  getWeapon(id) {
+    return (this.weapons[id] ??= batchWeapon(createViewWeapon(id)));
+  }
+  prewarmWeapon(id) {
+    const template = this.getWeapon(id);
+    if (id !== 'hands') {
+      const rwCache = (this.remoteWeapons ??= new Map());
+      if (!rwCache.has(id)) rwCache.set(id, buildRemoteWeapon(template, id));
+    }
+    return template;
+  }
+  prewarmUnits(count = 6) {
+    for (let i = 0; i < count; i++) {
+      const u = this.unit(i, 'red');
+      u.visible = false;
+    }
+  }
+  scheduleWeaponPrewarm() {
+    if (typeof window === 'undefined' || !this._prewarmQueue?.length) return;
+    const step = () => {
+      while (this._prewarmQueue.length) {
+        const nextId = this._prewarmQueue.shift();
+        if (!this.weapons[nextId]) {
+          this.weapons[nextId] = batchWeapon(createViewWeapon(nextId));
+          break;
+        }
+      }
+      if (this._prewarmQueue.length) this.scheduleWeaponPrewarm();
+    };
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(step, { timeout: 600 });
+    } else {
+      setTimeout(step, 120);
+    }
+  }
   applyLightingForPreset(id) {
     const p = this.preset || qualityPreset(this.quality);
     const theme = ARENA_THEMES[id || this.mapId || 'grid'] || ARENA_THEMES.grid;
     const noEnv = p.envMap === 'none';
     if (noEnv) {
+      // Ultra Low has no IBL/rim/point lights — lift ambient bounce, ground fill & sun so dark steel stays bright & crisp.
       this.world.environment = this.overlay.environment = null;
-      this.fill.intensity = theme.hemiIntensity + 0.34;
-      this.overlayFill.intensity = theme.overlayHemiInt + 0.36;
+      this.fill.intensity = theme.hemiIntensity + 0.72;
+      this.fill.groundColor.setHex(theme.hemiGround).lerp(this.fill.color, 0.28);
+      this.sun.intensity = theme.sunIntensity * 1.16;
+      this.overlayFill.intensity = theme.overlayHemiInt + 0.68;
+      this.overlayKey.intensity = theme.overlayKeyInt * 1.12;
     } else {
       const env = this.arenaEnvs.get(id || this.mapId);
       if (env) this.world.environment = this.overlay.environment = env;
       const isBalanced = p.id === 'medium';
-      this.world.environmentIntensity = theme.envIntensity + (isBalanced ? 0.14 : 0);
-      this.overlay.environmentIntensity = theme.overlayEnvInt + (isBalanced ? 0.08 : 0);
-      this.fill.intensity = theme.hemiIntensity + (isBalanced ? 0.2 : 0);
-      this.overlayFill.intensity = theme.overlayHemiInt + (isBalanced ? 0.14 : 0);
+      const isHigh = p.id === 'high';
+      this.world.environmentIntensity = theme.envIntensity + (isHigh ? 0.14 : isBalanced ? 0.14 : 0);
+      this.overlay.environmentIntensity = theme.overlayEnvInt + (isHigh ? 0.1 : isBalanced ? 0.08 : 0);
+      this.fill.intensity = theme.hemiIntensity + (isHigh ? 0.22 : isBalanced ? 0.2 : 0);
+      this.fill.groundColor.setHex(theme.hemiGround);
+      this.sun.intensity = theme.sunIntensity * (isHigh ? 1.05 : 1);
+      this.overlayFill.intensity = theme.overlayHemiInt + (isHigh ? 0.16 : isBalanced ? 0.14 : 0);
+      this.overlayKey.intensity = theme.overlayKeyInt;
     }
     if (p.useRimLight) {
       if (!this.rim.parent) this.world.add(this.rim);
@@ -886,7 +1017,7 @@ export class ArenaView {
       });
     }
   }
-  level(id, quality = 'low') {
+  level(id, quality = 'low', opts = {}) {
     this.clear();
     const nextPreset = qualityPreset(quality);
     const effAnisotropy = Math.min(nextPreset.anisotropy, this.perf?.maxAnisotropy ?? nextPreset.anisotropy);
@@ -895,11 +1026,8 @@ export class ArenaView {
         ? Math.min(nextPreset.shadowSize, this.perf?.shadowCap ?? this.perf?.mobileShadowCap ?? nextPreset.shadowSize)
         : 0;
     const qualityChanged = this.quality !== nextPreset.id;
-    const needMapRebuild =
-      id !== this.mapId ||
-      nextPreset.mapTexSize !== this.mapTexSize ||
-      nextPreset.mapDetailMaps !== this.mapDetailMaps ||
-      effAnisotropy !== this.mapAnisotropy;
+    const mapKey = `${id}:${nextPreset.mapTexSize}:${nextPreset.mapDetailMaps ? 1 : 0}`;
+    const needMapRebuild = mapKey !== this.bakedMapKey;
     const needSkyRebuild = id !== this.mapId || nextPreset.skyW !== this.skyW;
 
     this.quality = nextPreset.id;
@@ -907,6 +1035,7 @@ export class ArenaView {
     this.shadowFrame = 0;
     this.shadowAccum = 1;
     this.shadowDirty = true;
+    this._ambientAccum = 1;
     this.lastShadowTx = NaN;
     this.lastShadowTz = NaN;
     this.drs = 1;
@@ -915,7 +1044,8 @@ export class ArenaView {
     this.postfx?.setRenderScale(1);
     if (qualityChanged) {
       this.effects.tier = nextPreset.vfxTier;
-      this.gl.toneMappingExposure = nextPreset.postfx === 'off' ? 1.12 : 1.06;
+      this.gl.toneMappingExposure =
+        nextPreset.id === 'ultralow' ? 1.24 : nextPreset.postfx === 'off' ? 1.12 : 1.08;
       this.gl.shadowMap.enabled = effShadowSize > 0;
       this.gl.shadowMap.autoUpdate = false;
       if (effShadowSize > 0 && this.sun.shadow.mapSize.x !== effShadowSize) {
@@ -939,32 +1069,78 @@ export class ArenaView {
     }
 
     const theme = ARENA_THEMES[id] || ARENA_THEMES.grid;
+    const applyMapAnisotropy = (group, aniso) => {
+      const touched = new Set();
+      group.traverse((o) => {
+        const m = o.material;
+        if (!m || Array.isArray(m)) return;
+        for (const t of [m.map, m.normalMap, m.roughnessMap]) {
+          if (t && !touched.has(t) && t.anisotropy !== aniso) {
+            touched.add(t);
+            t.anisotropy = aniso;
+            t.needsUpdate = true;
+          }
+        }
+      });
+    };
+
     if (needMapRebuild) {
-      disposeMap(this.map);
+      if (this.map) {
+        if (this.bakedMapKey && this.bakedMaps.has(this.bakedMapKey)) {
+          this.map.group.removeFromParent();
+        } else {
+          disposeMap(this.map);
+        }
+      }
       this.mapTexSize = nextPreset.mapTexSize;
       this.mapDetailMaps = nextPreset.mapDetailMaps;
       this.mapAnisotropy = effAnisotropy;
-      this.map = buildMap(this.world, id, {
-        texSize: nextPreset.mapTexSize,
-        useDetailMaps: nextPreset.mapDetailMaps,
-        anisotropy: effAnisotropy,
-      });
-      this.mapId = id;
-      batchMap(this.map.group);
-      this.updateStations = installStations(this.map, nextPreset.mapTexSize);
-      this.updateStations(0, []);
+      const cached = this.bakedMaps.get(mapKey);
+      if (cached) {
+        this.bakedMaps.delete(mapKey);
+        this.bakedMaps.set(mapKey, cached);
+        this.map = cached.map;
+        this.updateStations = cached.updateStations;
+        this.mapId = id;
+        this.bakedMapKey = mapKey;
+        this.world.add(this.map.group);
+        applyMapAnisotropy(this.map.group, effAnisotropy);
+        this.updateStations(0, []);
+      } else {
+        this.map = buildMap(this.world, id, {
+          texSize: nextPreset.mapTexSize,
+          useDetailMaps: nextPreset.mapDetailMaps,
+          anisotropy: effAnisotropy,
+        });
+        this.mapId = id;
+        this.bakedMapKey = mapKey;
+        batchMap(this.map.group);
+        this.updateStations = installStations(this.map, nextPreset.mapTexSize);
+        this.updateStations(0, []);
+        freezeStaticGroup(this.map.group);
+        if (this.bakedMaps.size >= 2) {
+          const oldestKey = this.bakedMaps.keys().next().value;
+          const oldest = this.bakedMaps.get(oldestKey);
+          this.bakedMaps.delete(oldestKey);
+          if (oldest && oldest.map !== this.map) disposeMap(oldest.map);
+        }
+        this.bakedMaps.set(mapKey, { map: this.map, updateStations: this.updateStations });
+      }
+    } else if (this.map && effAnisotropy !== this.mapAnisotropy) {
+      this.mapAnisotropy = effAnisotropy;
+      applyMapAnisotropy(this.map.group, effAnisotropy);
     }
 
     if (needSkyRebuild) {
       if (this.sky) {
         const corona = this.sky.userData.corona;
         if (corona) {
-          corona.material.map?.dispose();
+          if (corona.material.map && !corona.material.map.userData?.shared) corona.material.map.dispose();
           corona.material.dispose();
         }
         this.sky.removeFromParent();
         this.sky.geometry.dispose();
-        this.sky.material.map.dispose();
+        if (this.sky.material.map && !this.sky.material.map.userData?.shared) this.sky.material.map.dispose();
         this.sky.material.dispose();
       }
       this.skyW = nextPreset.skyW;
@@ -991,6 +1167,7 @@ export class ArenaView {
     this.rim.color.setHex(theme.rimColor);
     this.rim.intensity = theme.rimIntensity;
     this.rim.position.set(...theme.rimPos);
+    this.rim.updateMatrix();
 
     this.overlayKey.color.setHex(theme.overlayKey);
     this.overlayKey.intensity = theme.overlayKeyInt;
@@ -1005,10 +1182,10 @@ export class ArenaView {
     const u = this.map?.group.userData;
     if (u?.atmosphere) u.atmosphere.visible = nextPreset.atmosphere;
     if (u?.drones) for (const d of u.drones) d.mesh.visible = nextPreset.drones;
-    if (needMapRebuild || qualityChanged) this.warmShaders();
+    if ((needMapRebuild || qualityChanged) && !opts.deferShaderWarm) this.warmShaders();
     return this.map;
   }
-  warmShaders() {
+  warmShaders(loadoutId = null, warmUpload = false) {
     if (!this.gl?.compile) return;
     try {
       const bot = this.unit(0, 'red');
@@ -1031,12 +1208,41 @@ export class ArenaView {
         this.gl.compile(this.world, this.camera);
         setActorShaderLite(bot, prevLite);
       }
-      this.gl.compile(this.overlay, this.handCam);
+      // Pre-compile unique first-person weapon shader variants (scope lens, railgun coils, muzzle flash)
+      // while loading so mid-match swaps never trigger WebGL shader compilation stalls.
+      const prevHeld = this.held;
+      const warmWeapons = loadoutId
+        ? [...new Set([loadoutId, 'railgun', 'sniper', 'shotgun', 'knife'])]
+        : null;
+      if (warmWeapons) {
+        for (const wid of warmWeapons) {
+          const rig = this.weapons[wid];
+          if (!rig) continue;
+          const wasIn = rig.parent === this.overlay;
+          const flash = rig.userData.flash;
+          const prevFlashVis = flash?.visible;
+          if (!wasIn) this.overlay.add(rig);
+          if (flash) flash.visible = true;
+          this.gl.compile(this.overlay, this.handCam);
+          if (flash) flash.visible = prevFlashVis;
+          if (!wasIn) rig.removeFromParent();
+        }
+        if (prevHeld && prevHeld.parent !== this.overlay) this.overlay.add(prevHeld);
+      } else {
+        this.gl.compile(this.overlay, this.handCam);
+      }
       for (const [obj, vis] of prev) obj.visible = vis;
       if (this.postfx?.enabled) {
         const prevTargets = this.gl.getRenderTarget();
         this.postfx.warm();
         this.gl.setRenderTarget(prevTargets);
+      }
+      if (warmUpload) {
+        // Trigger one warm world + shadow pass while covered by the loading screen
+        // so all PBR textures, env maps, and shadow buffers finish GPU upload before frame 1.
+        if (this.gl.shadowMap.enabled) this.gl.shadowMap.needsUpdate = true;
+        this.gl.clear();
+        this.gl.render(this.world, this.camera);
       }
     } catch {}
   }
@@ -1109,7 +1315,7 @@ export class ArenaView {
     this.pending = null;
     if (this.held?.userData.id === id) return;
     this.held?.removeFromParent();
-    this.held = this.weapons[id];
+    this.held = this.getWeapon(id);
     this.overlay.add(this.held);
   }
   poseEquipment(animation, hideHands) {
@@ -1142,7 +1348,7 @@ export class ArenaView {
     // Reuse ultra-lean cached 3rd-person weapon (2-3 draw calls vs 32-45!), keeping reload cell independent.
     const cache = (rig.props ??= new Map());
     if (!cache.has(id)) {
-      const template = (this.weapons[id] ??= batchWeapon(createViewWeapon(id)));
+      const template = this.getWeapon(id);
       const rwCache = (this.remoteWeapons ??= new Map());
       if (!rwCache.has(id)) rwCache.set(id, buildRemoteWeapon(template, id));
       const shared = rwCache.get(id);
@@ -1206,15 +1412,21 @@ export class ArenaView {
         }
       }
     }
-    // Time-paced texel-snapped sun shadow frustum (60 Hz max on High, 30 Hz on Balanced — never 120Hz redraws!).
+    // 4-texel-snapped sun shadow frustum paced at 30 Hz (High) / 20 Hz (Balanced) — cuts shadow passes 50% with zero edge swimming!
+    this._frameCounter = (this._frameCounter + 1) | 0;
     const activeShadowSize = this.gl.shadowMap.enabled ? this.sun.shadow.mapSize.x : 0;
     if (activeShadowSize > 0) {
       const theme = ARENA_THEMES[this.mapId] || ARENA_THEMES.grid;
       const texel = (preset.shadowFrustum * 2) / activeShadowSize;
-      const tx = Math.round(this.camera.position.x / texel) * texel;
-      const tz = Math.round(this.camera.position.z / texel) * texel;
+      const snapStep = texel * 4;
+      const tx = Math.round(this.camera.position.x / snapStep) * snapStep;
+      const tz = Math.round(this.camera.position.z / snapStep) * snapStep;
       const moved = tx !== this.lastShadowTx || tz !== this.lastShadowTz;
+      let bigJump = false;
       if (moved) {
+        bigJump =
+          Number.isNaN(this.lastShadowTx) ||
+          Math.hypot(tx - this.lastShadowTx, tz - this.lastShadowTz) > 4;
         this.lastShadowTx = tx;
         this.lastShadowTz = tz;
         this.sun.target.position.set(tx, 0, tz);
@@ -1224,13 +1436,9 @@ export class ArenaView {
         this.shadowDirty = true;
       }
       this.shadowAccum = (this.shadowAccum || 0) + dt;
-      const minInterval = this.shadowDirty
-        ? preset.shadowUpdateRate > 1
-          ? 1 / 30
-          : 1 / 60
-        : 1 / 30;
+      const minInterval = preset.shadowUpdateRate > 1 ? 1 / 20 : 1 / 30;
       const hasActor = actors.length > 0;
-      if (this.shadowAccum >= minInterval && (this.shadowDirty || hasActor)) {
+      if (bigJump || (this.shadowAccum >= minInterval && (this.shadowDirty || hasActor))) {
         this.shadowAccum = 0;
         this.shadowDirty = false;
         this.gl.shadowMap.needsUpdate = true;
@@ -1241,6 +1449,7 @@ export class ArenaView {
     let shadowCount = 0;
     const maxShadowDistSq = preset.botShadowDist * preset.botShadowDist;
     const lodDist = preset.botLodDist;
+    _camFwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
     actors.forEach((a, i) => {
       const age = a.health ? 0 : time - a.disabledAt;
       if (!a.health && (a.disabledAt == null || age >= FADE_TIME)) return;
@@ -1250,7 +1459,10 @@ export class ArenaView {
       model.position.copy(a.pos);
       model.rotation.y = a.yaw;
       model.scale.setScalar(a.scale || 1);
-      const distSq = a.pos.distanceToSquared(this.camera.position);
+      const dxC = a.pos.x - this.camera.position.x;
+      const dyC = a.pos.y - this.camera.position.y;
+      const dzC = a.pos.z - this.camera.position.z;
+      const distSq = dxC * dxC + dyC * dyC + dzC * dzC;
       // Distance-based LOD0/LOD1 with 2m hysteresis to prevent popping.
       if (lodDist <= 0) {
         setActorLOD(model, true);
@@ -1259,13 +1471,31 @@ export class ArenaView {
         const thresh = curLow ? lodDist - 2 : lodDist + 2;
         setActorLOD(model, distSq > thresh * thresh);
       }
-      // On High/Balanced, switch distant bots (>18m, <45px tall) to lite shader with 2m hysteresis.
+      // On High/Balanced, switch bots beyond 13m (where triplanar micro-grain is <0.3px) to lite shader with 2m hysteresis.
       if (!preset.botLiteShader) {
         const curLite = !!model.userData.shaderLite;
-        const sThresh = curLite ? 16 : 18;
+        const sThresh = curLite ? 11 : 13;
         setActorShaderLite(model, distSq > sThresh * sThresh);
       }
-      const step = animateCharacter(model, a, dt, a.airborne ? null : supportingRamp(this.map, a.pos));
+      // Stagger full 4-limb analytical 2-bone IK to 30 Hz for far (>=18m) or behind-camera bots.
+      const fwdDot = dxC * _camFwd.x + dyC * _camFwd.y + dzC * _camFwd.z;
+      const nearFront = distSq < 18 * 18 && fwdDot > -1.2;
+      const mustStepIk = !a._ikReady || !a.health || a._ikLife !== a.life;
+      let step = 0;
+      if (nearFront || mustStepIk) {
+        const stepDt = (a._ikDt || 0) + dt;
+        a._ikDt = 0;
+        a._ikReady = true;
+        a._ikLife = a.life;
+        step = animateCharacter(model, a, stepDt, a.airborne ? null : supportingRamp(this.map, a.pos));
+      } else {
+        a._ikDt = (a._ikDt || 0) + dt;
+        if (((this._frameCounter + i) & 1) === 0) {
+          const stepDt = a._ikDt;
+          a._ikDt = 0;
+          step = animateCharacter(model, a, stepDt, a.airborne ? null : supportingRamp(this.map, a.pos));
+        }
+      }
       this.effects.dissolve(model, a, age, dt);
       const { feet, shadows } = model.userData;
       const castBotShadow = preset.shadowSize > 0 && age < 0.38 && distSq < maxShadowDistSq;
@@ -1328,7 +1558,28 @@ export class ArenaView {
         _w1.z += _w0.x * 0.09;
         _w1.y += 1.42 - 0.405 * (a.duck || 0) + sp * 0.44;
         const maxRange = a.weapon === 'sniper' ? 75 : 46;
-        const wall = wallDistance(this.map.colliders, _w1, _w0, maxRange);
+        const yawDiff = Math.abs((a.yaw || 0) - (a._laserYaw ?? 99));
+        const pitchDiff = Math.abs((a.pitch || 0) - (a._laserPitch ?? 99));
+        const posDiff = Math.abs(a.pos.x - (a._laserX ?? 999)) + Math.abs(a.pos.z - (a._laserZ ?? 999));
+        let wall = a._laserWall;
+        if (
+          wall == null ||
+          a._laserMap !== this.mapId ||
+          time - (a._laserTime ?? -1) >= 0.05 ||
+          time < (a._laserTime ?? 0) ||
+          yawDiff > 0.015 ||
+          pitchDiff > 0.015 ||
+          posDiff > 0.08
+        ) {
+          wall = wallDistance(this.map.colliders, _w1, _w0, maxRange);
+          a._laserWall = wall;
+          a._laserTime = time;
+          a._laserYaw = a.yaw || 0;
+          a._laserPitch = a.pitch || 0;
+          a._laserX = a.pos.x;
+          a._laserZ = a.pos.z;
+          a._laserMap = this.mapId;
+        }
         _w3.subVectors(this.camera.position, _w1);
         const camDistSq = _w3.lengthSq();
         const proj = _w3.dot(_w0);
@@ -1423,10 +1674,24 @@ export class ArenaView {
     this.fxLight.intensity = 0;
     let shotPulse = 0;
     if (!this.handsHidden && this.held) {
-      this.held.updateMatrixWorld(true);
       const { flash, id } = this.held.userData;
       const shotAge = animation.shotAge ?? Infinity;
       const shotCount = animation.shotCount ?? 0;
+      const chg = animation.charge || 0;
+      const maxSmoke = id === 'shotgun' ? 2.2 : 1.85;
+      const rgVenting =
+        id === 'railgun' &&
+        ((shotAge >= 0.08 && shotAge < 1.35) ||
+          (animation.reload >= 0.12 && animation.reload <= 0.78));
+      const hasFreshLocal = this.effects.live.some((f) => f.local && f.age <= 0);
+      const needHeldMatrix =
+        shotCount !== this.lastShotCount ||
+        (chg > 0.04 && (id === 'railgun' || id === 'shotgun')) ||
+        (id === 'shotgun' && shotAge >= 0.24 && shotAge < 0.45 && this.ejectedShotCount !== shotCount) ||
+        rgVenting ||
+        (shotAge < maxSmoke && !!this.held.userData.magazine) ||
+        hasFreshLocal;
+      if (needHeldMatrix) this.held.updateMatrixWorld(true);
       const heavyGun =
         id === 'sniper' || id === 'railgun'
           ? 1.48
@@ -1467,7 +1732,6 @@ export class ArenaView {
       }
 
       // Live charge illumination + inward suction streaks while charging RG-7 or choking SG-9!
-      const chg = animation.charge || 0;
       if (chg > 0.04 && (id === 'railgun' || id === 'shotgun')) {
         flash.getWorldPosition(this.fillFlash.position);
         this.fillFlash.intensity = Math.max(this.fillFlash.intensity, (id === 'railgun' ? 2.6 : 1.05) * chg);
@@ -1496,10 +1760,6 @@ export class ArenaView {
       }
 
       // Twin pressurized cryo-steam vent purge jets blasting out of RG-7 side cowls post-shot & on reload!
-      const rgVenting =
-        id === 'railgun' &&
-        ((shotAge >= 0.08 && shotAge < 1.35) ||
-          (animation.reload >= 0.12 && animation.reload <= 0.78));
       if (rgVenting) {
         this.ventTimer = (this.ventTimer || 0) + dt;
         const interval = animation.reload >= 0.12 ? 0.085 : 0.055 + shotAge * 0.06;
@@ -1530,7 +1790,6 @@ export class ArenaView {
         shotPulse = Math.pow(1 - shotAge / 0.125, 1.8) * heavyGun;
       }
 
-      const maxSmoke = id === 'shotgun' ? 2.2 : 1.85;
       if (shotAge > 0.055 && shotAge < maxSmoke && this.held.userData.magazine) {
         this.smokeTimer += dt;
         const interval = 0.055 + shotAge * 0.055;
@@ -1597,24 +1856,28 @@ export class ArenaView {
         u.atmosphere.visible = preset.atmosphere;
         if (u.atmosphere.visible) u.atmosphere.material.uniforms.uTime.value = time;
       }
-      if (u.pulseLights) {
-        for (const p of u.pulseLights) {
-          if (p.light.parent) p.light.intensity = p.base + Math.sin(time * p.freq) * p.amp;
+      this._ambientAccum = (this._ambientAccum || 0) + dt;
+      if (this._ambientAccum >= 1 / 30) {
+        this._ambientAccum = 0;
+        if (u.pulseLights) {
+          for (const p of u.pulseLights) {
+            if (p.light.parent) p.light.intensity = p.base + Math.sin(time * p.freq) * p.amp;
+          }
+        }
+        if (u.drones && preset.drones) {
+          for (const d of u.drones) {
+            const ang = d.phase + time * d.speed * d.dir;
+            const x = Math.cos(ang) * d.radius;
+            const z = Math.sin(ang) * d.radius * 1.15;
+            const y = d.height + Math.sin(time * 0.6 + d.phase) * 1.6;
+            d.mesh.position.set(x, y, z);
+            d.mesh.rotation.y = Math.atan2(-Math.sin(ang) * d.dir, Math.cos(ang) * 1.15 * d.dir) + Math.PI;
+            d.mesh.rotation.z = 0.14 * d.dir;
+          }
         }
       }
       if (u.hoist) {
         u.hoist.position.x = Math.sin(time * 0.2) * 8.5;
-      }
-      if (u.drones && preset.drones) {
-        for (const d of u.drones) {
-          const ang = d.phase + time * d.speed * d.dir;
-          const x = Math.cos(ang) * d.radius;
-          const z = Math.sin(ang) * d.radius * 1.15;
-          const y = d.height + Math.sin(time * 0.6 + d.phase) * 1.6;
-          d.mesh.position.set(x, y, z);
-          d.mesh.rotation.y = Math.atan2(-Math.sin(ang) * d.dir, Math.cos(ang) * 1.15 * d.dir) + Math.PI;
-          d.mesh.rotation.z = 0.14 * d.dir;
-        }
       }
     }
 

@@ -6,7 +6,18 @@ import { openingBots } from './maps.js';
 import { Vector3 as V, Euler } from 'three';
 import { CIRCUIT, WEAPONS, WEAPON_IDS, MODES, mpModeById } from './config.js';
 import { ArenaView } from './render.js';
-import { Navigation, clamp, damp, trace, tracePierce, visible, wallDistance, stepGrenade } from './physics.js';
+import {
+  Navigation,
+  clamp,
+  damp,
+  getCachedNavigation,
+  prewarmPhysics,
+  stepGrenade,
+  trace,
+  tracePierce,
+  visible,
+  wallDistance,
+} from './physics.js';
 import { resetMovement, stepMovement, triggerAirJump, lookImpulse, JUMP_BUFFER } from './movement.js';
 import { updateContact } from './botRoutes.js';
 import { resetBotMovement, steerBot } from './botMovement.js';
@@ -68,9 +79,112 @@ export class Game {
     this.slowHighHzTime = 0;
     this.lastPresented = 0;
     this.lastRaf = 0;
+    this._loadingRoom = null;
     this.bindInput();
     this.bindNetwork();
     this.frame = this.frame.bind(this);
+  }
+  async preloadAndStart(mode, map, settings, loadout, room = null, target, onProgress = null, shouldAbort = null) {
+    const nextFrame = () =>
+      new Promise((resolve) => {
+        if (typeof document !== 'undefined' && document.hidden) setTimeout(resolve, 16);
+        else if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve());
+        else setTimeout(resolve, 0);
+      });
+    const doneStages = new Set();
+    const report = (stage, pct, label) => {
+      onProgress?.({ stage, pct, label, doneStages: [...doneStages] });
+    };
+
+    this._loadingRoom = room || null;
+    try {
+      // Stage 1: Arena geometry, static baking, sky dome, and HDR environment cubemap.
+      report('arena', 10, 'BAKING ARENA GEOMETRY & LIGHTING');
+      await nextFrame();
+      if (shouldAbort?.()) return false;
+      this.view ??= new ArenaView(this.sound);
+      const viewport = document.querySelector('#viewport');
+      if (viewport && this.view.gl.domElement.parentNode !== viewport) {
+        viewport.append(this.view.gl.domElement);
+      }
+      const arena = this.view.level(map, settings.quality, { deferShaderWarm: true });
+      doneStages.add('arena');
+      report('arena', 28, 'ARENA STATIC GEOMETRY READY');
+
+      // Stage 2: Spatial collider grid, cached navigation graph, and minimap canvas.
+      await nextFrame();
+      if (shouldAbort?.()) return false;
+      report('physics', 34, 'INDEXING COLLIDERS & NAV GRAPH');
+      prewarmPhysics(arena);
+      getCachedNavigation(arena);
+      this.hud.prewarmRadar(map, arena);
+      doneStages.add('physics');
+      report('physics', 44, 'PHYSICS & TACTICAL RADAR READY');
+
+      // Stage 3: Preload all 8 first-person weapon rigs & 3P remote loadouts in 2-per-frame slices.
+      const missingWeapons = WEAPON_IDS.filter(
+        (id) => !this.view.weapons[id] || (id !== 'hands' && !this.view.remoteWeapons?.has(id)),
+      );
+      if (missingWeapons.length) {
+        for (let i = 0; i < missingWeapons.length; i += 2) {
+          if (shouldAbort?.()) return false;
+          const batch = missingWeapons.slice(i, i + 2);
+          const builtSoFar = Math.min(WEAPON_IDS.length, WEAPON_IDS.length - missingWeapons.length + i + batch.length);
+          const pct = Math.round(44 + (builtSoFar / WEAPON_IDS.length) * 24);
+          report('arsenal', pct, `PRELOADING WEAPON ARSENAL (${builtSoFar}/${WEAPON_IDS.length})`);
+          await nextFrame();
+          if (shouldAbort?.()) return false;
+          for (const wid of batch) this.view.prewarmWeapon(wid);
+        }
+      }
+      doneStages.add('arsenal');
+      report('arsenal', 68, 'WEAPON ARSENAL READY');
+
+      // Stage 4: Pre-build bot pool (shared meshes + LODs + skeletons) & combat audio bank.
+      const needUnits = !this.view.units[5];
+      if (needUnits) {
+        report('units', 72, 'ASSEMBLING COMBATANT UNITS');
+        await nextFrame();
+        if (shouldAbort?.()) return false;
+        this.view.prewarmUnits(3);
+        await nextFrame();
+        if (shouldAbort?.()) return false;
+        this.view.prewarmUnits(6);
+      }
+      if (this.sound?.prewarmBatch && !this.sound.warmed) {
+        report('units', 78, 'SYNTHESIZING COMBAT AUDIO BANK');
+        let safety = 0;
+        while (!this.sound.warmed && safety++ < 12) {
+          await nextFrame();
+          if (shouldAbort?.()) return false;
+          if (this.sound.prewarmBatch(18)) break;
+        }
+      }
+      doneStages.add('units');
+      report('units', 84, 'UNITS & AUDIO BANK READY');
+
+      // Stage 5: Pre-compile WebGL shaders (world, bot LODs, weapons, PostFX) & warm GPU upload.
+      report('shaders', 90, 'COMPILING GPU SHADERS & SHADOWS');
+      await nextFrame();
+      if (shouldAbort?.()) return false;
+      this.view.warmShaders(loadout, true);
+      doneStages.add('shaders');
+      report('shaders', 100, 'DEPLOYING OPERATOR');
+      await nextFrame();
+      if (shouldAbort?.()) return false;
+
+      const latestRoom = this._loadingRoom || room;
+      this._loadingRoom = null;
+      this.beginRound(mode, map, settings, loadout, latestRoom, target);
+      this.lastFrame = performance.now();
+      this.render(0);
+      this.resume();
+      cancelAnimationFrame(this.raf);
+      this.raf = requestAnimationFrame(this.frame);
+      return true;
+    } finally {
+      this._loadingRoom = null;
+    }
   }
   start(mode, map, settings, loadout, room = null, target) {
     this.view ??= new ArenaView(this.sound);
@@ -86,7 +200,8 @@ export class Game {
     this.reason = null;
     this.reduced = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     this.arena = this.view.level(map, settings.quality);
-    this.nav = new Navigation(this.arena);
+    prewarmPhysics(this.arena);
+    this.nav = getCachedNavigation(this.arena);
     this.ready = this.arena.stations.map(() => 0);
     this.mode = (room ? mpModeById(mode) : null) || MODES.find((m) => m.id === mode);
     if (room?.scoreLimit) this.mode = { ...this.mode, goal: room.scoreLimit };
@@ -1817,7 +1932,13 @@ export class Game {
     on('pickup', (item) => {
       if (!this.paused) this.pickup(item);
     });
-    on('snapshot', (r) => this.snapshot(r));
+    this.net.addEventListener('snapshot', (e) => {
+      if (this._loadingRoom) {
+        this._loadingRoom = e.detail;
+        return;
+      }
+      if (this.online && this.active) this.snapshot(e.detail);
+    });
     on('respawn', (p) => {
       if (p.id === this.net.id) this.spawn(p);
     });

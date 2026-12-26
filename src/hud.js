@@ -16,6 +16,7 @@ const put = (id, value) => {
   if (e.textContent !== String(value)) e.textContent = value;
 };
 const pad = (v) => String(v).padStart(2, '0');
+const radarBaseCache = new Map();
 export class HUD {
   put(id, value) {
     const s = String(value);
@@ -24,6 +25,15 @@ export class HUD {
     if (!e) return;
     if (this.textCache) this.textCache[id] = s;
     if (e.textContent !== s) e.textContent = s;
+  }
+  prewarmRadar(mapId, area) {
+    if (!mapId || !area) return null;
+    let base = radarBaseCache.get(mapId);
+    if (!base) {
+      base = this.buildRadarBase(area);
+      if (base) radarBaseCache.set(mapId, base);
+    }
+    return base;
   }
   buildRadarBase(area) {
     if (typeof document === 'undefined') return null;
@@ -232,7 +242,7 @@ export class HUD {
     this.lastHudY = 0;
     this.nextPerf = 0;
     this.area = game.arena;
-    this.radarBase = this.buildRadarBase(game.arena);
+    this.radarBase = this.prewarmRadar(game.map, game.arena) || this.buildRadarBase(game.arena);
     this.noticeTitle = this.noticeBody = '';
     this.put('fps', '');
     const netStat = $('net-stat');

@@ -5,61 +5,61 @@ import * as T from 'three';
 export const GRADES = {
   grid: {
     // High-tech Orbital Aerospace Lab (Mirror's Edge / Halo Forerunner):
-    // crisp arctic-cobalt shadows + clean luminous ivory-white sunlight + sharp cyan neon bloom.
-    exposure: 1.04,
-    contrast: 1.06,
-    shadowLift: 0.014,
+    // bright arctic-cobalt shadows + clean luminous ivory-white sunlight + sharp cyan neon bloom.
+    exposure: 1.14,
+    contrast: 1.05,
+    shadowLift: 0.028,
     saturation: 1.06,
     vibrance: 0.1,
-    shadowTint: [-0.014, 0.004, 0.028],
-    highlightTint: [0.016, 0.008, -0.008],
-    bloomThreshold: 1.08,
-    bloomStrength: 0.36,
-    vignette: 0.16,
+    shadowTint: [-0.012, 0.005, 0.024],
+    highlightTint: [0.016, 0.008, -0.006],
+    bloomThreshold: 1.12,
+    bloomStrength: 0.34,
+    vignette: 0.1,
     chroma: 0.00055,
   },
   relay: {
-    // Refined Quantum Twilight Reactor: crisp cool-slate twilight concrete, tasteful soft reactor bloom,
-    // and restrained twilight split-toning without overpowering purple/blue wash.
-    exposure: 1.06,
-    contrast: 1.05,
-    shadowLift: 0.016,
+    // Refined Quantum Twilight Reactor: lifted cool-slate twilight concrete, tasteful soft reactor bloom,
+    // and restrained twilight split-toning without dark crush.
+    exposure: 1.16,
+    contrast: 1.04,
+    shadowLift: 0.032,
     saturation: 1.02,
     vibrance: 0.06,
-    shadowTint: [-0.004, -0.002, 0.014],
-    highlightTint: [0.005, 0.004, 0.008],
-    bloomThreshold: 1.12,
-    bloomStrength: 0.28,
-    vignette: 0.16,
+    shadowTint: [-0.004, 0.0, 0.012],
+    highlightTint: [0.006, 0.005, 0.008],
+    bloomThreshold: 1.16,
+    bloomStrength: 0.27,
+    vignette: 0.1,
     chroma: 0.00055,
   },
   foundry: {
     // Orbital Industrial Forge (Titanfall / Blade Runner Teal & Orange):
-    // clean cool petrol-teal shadows contrasting against blazing golden-amber forge lights & sunset.
-    exposure: 1.08,
-    contrast: 1.07,
-    shadowLift: 0.016,
+    // lifted cool petrol-teal shadows contrasting against blazing golden-amber forge lights & sunset.
+    exposure: 1.17,
+    contrast: 1.05,
+    shadowLift: 0.028,
     saturation: 1.05,
     vibrance: 0.1,
-    shadowTint: [-0.022, 0.008, 0.024],
-    highlightTint: [0.028, 0.008, -0.018],
-    bloomThreshold: 1.0,
-    bloomStrength: 0.42,
-    vignette: 0.18,
+    shadowTint: [-0.018, 0.008, 0.02],
+    highlightTint: [0.026, 0.009, -0.014],
+    bloomThreshold: 1.06,
+    bloomStrength: 0.38,
+    vignette: 0.12,
     chroma: 0.0006,
   },
   citadel: {
-    // Cryo-Obsidian Orbital Telemetry Spire: glacial sapphire shadows + crisp golden-white arctic light.
-    exposure: 1.06,
-    contrast: 1.06,
-    shadowLift: 0.015,
+    // Cryo-Obsidian Orbital Telemetry Spire: luminous glacial sapphire shadows + crisp golden-white arctic light.
+    exposure: 1.15,
+    contrast: 1.05,
+    shadowLift: 0.028,
     saturation: 1.06,
     vibrance: 0.1,
-    shadowTint: [-0.016, 0.006, 0.028],
+    shadowTint: [-0.014, 0.006, 0.024],
     highlightTint: [0.018, 0.012, -0.004],
-    bloomThreshold: 1.06,
-    bloomStrength: 0.38,
-    vignette: 0.17,
+    bloomThreshold: 1.1,
+    bloomStrength: 0.35,
+    vignette: 0.11,
     chroma: 0.00055,
   },
 };
@@ -180,7 +180,7 @@ uniform float uVignette;
 uniform float uChroma;
 uniform float uShotPulse;
 uniform float uTime;
-uniform float uLowHealth;
+uniform float uLowPulse;
 uniform float uSpeedLines;
 uniform vec2 uShockCenter;
 uniform float uShockRadius;
@@ -247,10 +247,8 @@ void main() {
   vec2 centered = vUv - 0.5;
   float r2 = dot(centered, centered);
 
-  // Subtle peripheral lens dispersion + dynamic kinetic pulse on heavy weapon firing & low-HP heartbeat!
-  float hbPhase = fract(uTime * 1.18);
-  float heartbeat = exp(-pow((hbPhase - 0.12) * 14.0, 2.0)) + 0.58 * exp(-pow((hbPhase - 0.31) * 16.0, 2.0));
-  float lowPulse = uLowHealth * (0.45 + 0.55 * heartbeat);
+  // Precomputed on CPU once per frame (zero per-pixel exp/pow heartbeat cost!).
+  float lowPulse = uLowPulse;
   vec2 uvBase = vUv;
   // Dormant-fast-path optical refractive shockwave ring (NaN-safe, zero extra render pass!).
   if (uShockStrength > 0.001) {
@@ -289,9 +287,10 @@ void main() {
   // Gentle shadow toe lift keeps dark steel, gun receivers & shadowed armor legible and dimensional (never pitch black!).
   col = col * (1.0 - uShadowLift) + uShadowLift;
 
-  // Perceptual display-space split-toning (cool shadows + subtle arena-themed highlights).
+  // Perceptual display-space split-toning (cool shadows + subtle arena-themed highlights, zero per-pixel pow!).
   float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  float shMask = pow(1.0 - smoothstep(0.0, 0.62, lum), 1.35);
+  float shRaw = 1.0 - smoothstep(0.0, 0.62, lum);
+  float shMask = shRaw * (0.68 + 0.32 * shRaw);
   float hiMask = smoothstep(0.45, 0.96, lum);
   col = clamp(col + uShadowTint * shMask + uHighlightTint * hiMask, 0.0, 1.0);
 
@@ -405,7 +404,7 @@ export class PostFX {
       uChroma: { value: 0.00055 },
       uShotPulse: { value: 0 },
       uTime: { value: 0 },
-      uLowHealth: { value: 0 },
+      uLowPulse: { value: 0 },
       uSpeedLines: { value: 0 },
       uShockCenter: { value: new T.Vector2(0.5, 0.5) },
       uShockRadius: { value: 0 },
@@ -450,13 +449,13 @@ export class PostFX {
     const g = GRADES[id] || GRADES.grid;
     const u = this.compMat.uniforms;
     const lite = this.mode === 'lite';
-    u.uExposure.value = lite ? g.exposure * 1.15 : g.exposure;
-    u.uContrast.value = lite ? 1 + (g.contrast - 1) * 0.3 : g.contrast;
-    u.uShadowLift.value = lite ? g.shadowLift + 0.026 : g.shadowLift;
+    u.uExposure.value = lite ? g.exposure * 1.04 : g.exposure;
+    u.uContrast.value = lite ? 1 + (g.contrast - 1) * 0.35 : g.contrast;
+    u.uShadowLift.value = lite ? g.shadowLift + 0.008 : g.shadowLift;
     u.uSaturation.value = lite ? 1 + (g.saturation - 1) * 0.35 : g.saturation;
     u.uVibrance.value = lite ? g.vibrance * 0.35 : g.vibrance;
-    u.uBloomStrength.value = lite ? g.bloomStrength * 0.65 : g.bloomStrength;
-    u.uVignette.value = lite ? g.vignette * 0.3 : g.vignette;
+    u.uBloomStrength.value = lite ? g.bloomStrength * 0.68 : g.bloomStrength;
+    u.uVignette.value = lite ? g.vignette * 0.45 : g.vignette;
     u.uChroma.value = lite ? 0 : g.chroma;
     const tintScale = lite ? 0.25 : 1;
     u.uShadowTint.value.set(
@@ -480,7 +479,15 @@ export class PostFX {
     if (!this.supported) return;
     const u = this.compMat.uniforms;
     u.uTime.value = time;
-    u.uLowHealth.value = lowHealth;
+    let lowPulse = 0;
+    if (lowHealth > 0.001) {
+      const hbPhase = (time * 1.18) % 1;
+      const a = (hbPhase - 0.12) * 14.0;
+      const b = (hbPhase - 0.31) * 16.0;
+      const heartbeat = Math.exp(-a * a) + 0.58 * Math.exp(-b * b);
+      lowPulse = lowHealth * (0.45 + 0.55 * heartbeat);
+    }
+    u.uLowPulse.value = lowPulse;
     u.uSpeedLines.value = speedLines;
   }
 

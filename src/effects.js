@@ -372,9 +372,19 @@ function makeSlot() {
     hasTo: false,
     hasVel: false,
     hasNormal: false,
+    hasBasis: false,
+    ax: 0,
+    ay: 0,
+    az: 0,
+    bx: 0,
+    by: 0,
+    bz: 0,
     beam: false,
     local: false,
     color: 0xffffff,
+    r: 1,
+    g: 1,
+    b: 1,
     duration: 1,
     size: 0.1,
     age: 0,
@@ -396,6 +406,7 @@ export class Effects {
     this.pool = Array.from({ length: capacity }, makeSlot);
     this.free = [...this.pool];
     this.live = [];
+    this.smokeCount = 0;
     this.clear();
   }
   get low() {
@@ -406,6 +417,7 @@ export class Effects {
   }
   clear() {
     while (this.live.length) this.free.push(this.live.pop());
+    this.smokeCount = 0;
     this.mesh.geometry.setDrawRange(0, 0);
     this.mesh.visible = false;
   }
@@ -415,23 +427,23 @@ export class Effects {
     let reused = false;
     if (kind === shape.smoke) {
       const maxSmoke = this.tier === 0 ? 4 : this.tier === 1 ? 10 : this.tier === 2 ? 18 : 26;
-      let smokeCount = 0;
-      let oldestIdx = -1;
-      let oldestFrac = -1;
-      for (let i = 0; i < this.live.length; i++) {
-        const f = this.live[i];
-        if (f.kind === shape.smoke) {
-          smokeCount++;
-          const frac = f.age / Math.max(0.001, f.duration);
-          if (frac > oldestFrac) {
-            oldestFrac = frac;
-            oldestIdx = i;
+      if (this.smokeCount >= maxSmoke) {
+        let oldestIdx = -1;
+        let oldestFrac = -1;
+        for (let i = 0; i < this.live.length; i++) {
+          const f = this.live[i];
+          if (f.kind === shape.smoke) {
+            const frac = f.age / Math.max(0.001, f.duration);
+            if (frac > oldestFrac) {
+              oldestFrac = frac;
+              oldestIdx = i;
+            }
           }
         }
-      }
-      if (smokeCount >= maxSmoke && oldestIdx >= 0) {
-        slot = this.live[oldestIdx];
-        reused = true;
+        if (oldestIdx >= 0) {
+          slot = this.live[oldestIdx];
+          reused = true;
+        }
       }
     }
     if (!slot) {
@@ -440,19 +452,25 @@ export class Effects {
       } else {
         // Recycle oldest slot O(1)-amortized when tier budget is saturated.
         slot = this.live[0];
+        if (slot.kind === shape.smoke) this.smokeCount = Math.max(0, this.smokeCount - 1);
         this.live[0] = this.live[this.live.length - 1];
         this.live.pop();
       }
+      if (kind === shape.smoke) this.smokeCount++;
     }
     slot.kind = kind;
     slot.pos.copy(pos);
     slot.color = color;
+    slot.r = (color >> 16) / 255;
+    slot.g = ((color >> 8) & 255) / 255;
+    slot.b = (color & 255) / 255;
     slot.duration = duration;
     slot.size = size;
     slot.age = 0;
     slot.hasTo = false;
     slot.hasVel = false;
     slot.hasNormal = false;
+    slot.hasBasis = false;
     slot.beam = false;
     slot.local = false;
     slot.gravity = 0;
@@ -1164,10 +1182,9 @@ export class Effects {
 
   quad(p, u, v, f, opacity) {
     const a = this.stream.array;
-    const color = f.color;
-    const r = (color >> 16) / 255,
-      g = ((color >> 8) & 255) / 255,
-      b = (color & 255) / 255;
+    const r = f.r,
+      g = f.g,
+      b = f.b;
     for (let i = 0; i < 4; i++) {
       const x = i === 0 || i === 3 ? -1 : 1,
         y = i < 2 ? -1 : 1;
@@ -1188,10 +1205,9 @@ export class Effects {
 
   quadBeam(p0, p1, w0, w1, side, f, opacity) {
     const a = this.stream.array;
-    const color = f.color;
-    const r = (color >> 16) / 255,
-      g = ((color >> 8) & 255) / 255,
-      b = (color & 255) / 255;
+    const r = f.r,
+      g = f.g,
+      b = f.b;
     const hw0 = Math.max(0.0001, w0);
     const hw1 = Math.max(0.0001, w1);
     let k = this.cursor;
@@ -1243,16 +1259,27 @@ export class Effects {
   }
 
   draw(camera, dt) {
+    if (this.live.length === 0) {
+      if (this.mesh.visible) {
+        this.mesh.visible = false;
+        this.mesh.geometry.setDrawRange(0, 0);
+      }
+      return;
+    }
     this.cursor = 0;
     xAxis.set(1, 0, 0).applyQuaternion(camera.quaternion);
     yAxis.set(0, 1, 0).applyQuaternion(camera.quaternion);
     zAxis.set(0, 0, -1).applyQuaternion(camera.quaternion);
+    const camX = camera.position.x,
+      camY = camera.position.y,
+      camZ = camera.position.z;
     let keep = 0;
     let emitted = 0;
     for (let i = 0; i < this.live.length; i++) {
       const f = this.live[i];
       const t = f.age / f.duration;
       if (t >= 1) {
+        if (f.kind === shape.smoke) this.smokeCount = Math.max(0, this.smokeCount - 1);
         this.free.push(f);
         continue;
       }
@@ -1346,17 +1373,17 @@ export class Effects {
           center.addScaledVector(f.velocity, age);
           center.y -= 0.5 * f.gravity * age * age;
         }
+        const depth =
+          (center.x - camX) * zAxis.x +
+          (center.y - camY) * zAxis.y +
+          (center.z - camZ) * zAxis.z;
+        if (depth < (f.kind === shape.smoke ? 0.22 : 0.15)) {
+          f.age += dt;
+          continue;
+        }
         if (f.kind === shape.smoke) {
-          const depth =
-            (center.x - camera.position.x) * zAxis.x +
-            (center.y - camera.position.y) * zAxis.y +
-            (center.z - camera.position.z) * zAxis.z;
-          if (depth < 0.22) {
-            f.age += dt;
-            continue;
-          }
           const dist = camera.position.distanceTo(center);
-          const r = Math.min(size * (1 + (f.grow || 2.2) * Math.pow(t, 0.72)), dist * 0.24);
+          const r = Math.min(size * (1 + (f.grow || 2.2) * Math.sqrt(t)), dist * 0.24);
           const a = f.spin + age * 1.1;
           const ca = Math.cos(a) * r,
             sa = Math.sin(a) * r;
@@ -1399,35 +1426,54 @@ export class Effects {
         }
       } else {
         const depth =
-          (center.x - camera.position.x) * zAxis.x +
-          (center.y - camera.position.y) * zAxis.y +
-          (center.z - camera.position.z) * zAxis.z;
-        if (depth < 0.22 && f.kind !== shape.mark) {
+          (center.x - camX) * zAxis.x +
+          (center.y - camY) * zAxis.y +
+          (center.z - camZ) * zAxis.z;
+        if (depth < (f.kind === shape.mark ? -0.5 : 0.22)) {
           f.age += dt;
           continue;
         }
-        const dist = camera.position.distanceTo(center);
         let r = size;
-        if (f.kind === shape.ring) r = Math.min(r * (1 - 0.84 * fade * fade), dist * 0.58);
-        if (f.kind === shape.glow) {
-          r = Math.min(r * (1 - 0.38 * t), dist * 0.42);
-          fade *= clamp((dist - 0.25) / 0.35, 0, 1);
-        }
-        if (f.kind === shape.mark) fade = Math.min(0.96, (1 - t) * 2.6);
-        if (f.kind === shape.smoke) {
-          r = Math.min(r, dist * 0.24);
-          fade *= clamp((dist - 0.35) / 0.55, 0, 1);
+        if (f.kind === shape.mark) {
+          fade = Math.min(0.96, (1 - t) * 2.6);
+        } else {
+          const dist = camera.position.distanceTo(center);
+          if (f.kind === shape.ring) r = Math.min(r * (1 - 0.84 * fade * fade), dist * 0.58);
+          if (f.kind === shape.glow) {
+            r = Math.min(r * (1 - 0.38 * t), dist * 0.42);
+            fade *= clamp((dist - 0.25) / 0.35, 0, 1);
+          }
+          if (f.kind === shape.smoke) {
+            r = Math.min(r, dist * 0.24);
+            fade *= clamp((dist - 0.35) / 0.55, 0, 1);
+          }
         }
         if (fade < 0.005) {
           f.age += dt;
           continue;
         }
         if (f.hasNormal) {
-          along
-            .crossVectors(f.normal, Math.abs(f.normal.y) > 0.95 ? xAxis : up)
-            .normalize()
-            .multiplyScalar(r);
-          across.crossVectors(f.normal, along);
+          if (f.kind === shape.mark) {
+            if (!f.hasBasis) {
+              along.crossVectors(f.normal, Math.abs(f.normal.y) > 0.95 ? xAxis : up).normalize();
+              across.crossVectors(f.normal, along);
+              f.ax = along.x;
+              f.ay = along.y;
+              f.az = along.z;
+              f.bx = across.x;
+              f.by = across.y;
+              f.bz = across.z;
+              f.hasBasis = true;
+            }
+            along.set(f.ax * r, f.ay * r, f.az * r);
+            across.set(f.bx * r, f.by * r, f.bz * r);
+          } else {
+            along
+              .crossVectors(f.normal, Math.abs(f.normal.y) > 0.95 ? xAxis : up)
+              .normalize()
+              .multiplyScalar(r);
+            across.crossVectors(f.normal, along);
+          }
         } else {
           along.copy(xAxis).multiplyScalar(r);
           across.copy(yAxis).multiplyScalar(r);

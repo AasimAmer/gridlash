@@ -1,9 +1,14 @@
 import * as T from 'three';
 import { COLORS } from './stations.js';
 
-// Flat projected floor markings and camera-facing holograms share one atlas
-// per station type. Build these once on level entry.
+// Flat projected floor markings and camera-facing holograms share one cached atlas
+// per station type across all maps so level switches never redraw canvases.
+const stationTexCache = new Map();
+
 function texture(kind, floor, size = 256) {
+  const key = `${kind}:${floor ? 1 : 0}:${size}`;
+  const cached = stationTexCache.get(key);
+  if (cached) return cached;
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext('2d');
@@ -58,6 +63,8 @@ function texture(kind, floor, size = 256) {
   }
   const tex = new T.CanvasTexture(canvas);
   tex.colorSpace = T.SRGBColorSpace;
+  tex.userData = { shared: true };
+  stationTexCache.set(key, tex);
   return tex;
 }
 
@@ -126,26 +133,33 @@ export function installStations(map, texSize = 256) {
     return icon;
   });
 
+  let lastAnimTime = -Infinity;
+
   return (time, ready) => {
-    const phase = (time * 1.25) % 1;
-    if (rippleInst) {
-      rippleMat.opacity = 0.82 * (1 - phase);
-      const rScale = 1.27 - phase * 0.36;
-      pads.forEach(({ s }, slot) => {
-        _dummy.position.set(s.x, s.y + 0.12 + phase * 0.71, s.z);
-        _dummy.rotation.set(-Math.PI / 2, 0, 0);
-        _dummy.scale.setScalar(rScale);
-        _dummy.updateMatrix();
-        rippleInst.setMatrixAt(slot, _dummy.matrix);
-      });
-      rippleInst.instanceMatrix.needsUpdate = true;
+    const stepAnim = time - lastAnimTime >= 1 / 30 || time < lastAnimTime;
+    if (stepAnim) {
+      lastAnimTime = time;
+      const phase = (time * 1.25) % 1;
+      if (rippleInst) {
+        rippleMat.opacity = 0.82 * (1 - phase);
+        const rScale = 1.27 - phase * 0.36;
+        pads.forEach(({ s }, slot) => {
+          _dummy.position.set(s.x, s.y + 0.12 + phase * 0.71, s.z);
+          _dummy.rotation.set(-Math.PI / 2, 0, 0);
+          _dummy.scale.setScalar(rScale);
+          _dummy.updateMatrix();
+          rippleInst.setMatrixAt(slot, _dummy.matrix);
+        });
+        rippleInst.instanceMatrix.needsUpdate = true;
+      }
     }
     _dirtyKinds.clear();
     map.stations.forEach((s, i) => {
       const icon = icons[i];
       if (!icon) return;
       const show = !(ready[i] > time);
-      if (icon.visible !== show) {
+      const toggled = icon.visible !== show;
+      if (toggled) {
         icon.visible = show;
         const info = discSlot[i];
         if (info) {
@@ -157,7 +171,9 @@ export function installStations(map, texSize = 256) {
           _dirtyKinds.add(info.kind);
         }
       }
-      if (show) icon.position.set(s.x, s.y + 1.04 + 0.1 * Math.sin(3 * time + i), s.z);
+      if (show && (stepAnim || toggled)) {
+        icon.position.set(s.x, s.y + 1.04 + 0.1 * Math.sin(3 * time + i), s.z);
+      }
     });
     for (const kind of _dirtyKinds) discMeshes[kind].instanceMatrix.needsUpdate = true;
   };

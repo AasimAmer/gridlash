@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Box3, Group } from 'three';
+import { Box3, Group, PerspectiveCamera, Scene, Vector3, Vector4 } from 'three';
 import { DEFAULT_SAVE, QUALITY_IDS, QUALITY_PRESETS, WEAPON_IDS, qualityPreset } from '../src/config.js';
 import {
   attachActorLOD,
@@ -12,7 +12,9 @@ import {
   skinActor,
 } from '../src/batching.js';
 import { scanMaterials } from '../src/effects.js';
-import { Vector4 } from 'three';
+import { buildMap } from '../src/maps.js';
+import { getCachedNavigation, prewarmPhysics, wallDistance } from '../src/physics.js';
+import { rayBox } from '../src/surfaces.js';
 import { createCharacter, createViewWeapon } from '../src/models.js';
 import { Effects } from '../src/effects.js';
 import { detectPlatformPerf } from '../src/platformPerf.js';
@@ -192,4 +194,174 @@ test('skinActor enables frustum culling with fixed bounding spheres and overlay 
   assert.ok(countVisibleMeshes(batchWeapon(createViewWeapon('hands'))) <= 16);
   assert.ok(countVisibleMeshes(batchWeapon(createViewWeapon('rifle'))) <= 32);
   assert.ok(countVisibleMeshes(batchWeapon(createViewWeapon('railgun'))) <= 42);
+});
+
+test('buildMap caches shared procedural PBR textures across repeated builds', () => {
+  const prevDoc = globalThis.document;
+  const noop = () => {};
+  const grad = { addColorStop: noop };
+  const fakeCtx = new Proxy(
+    {
+      createLinearGradient: () => grad,
+      createRadialGradient: () => grad,
+      measureText: () => ({ width: 32 }),
+    },
+    {
+      get(target, prop) {
+        return prop in target ? target[prop] : noop;
+      },
+      set() {
+        return true;
+      },
+    },
+  );
+  globalThis.document = {
+    createElement: () => ({ width: 256, height: 256, getContext: () => fakeCtx }),
+  };
+  try {
+    const first = buildMap(new Scene(), 'grid', { texSize: 256, anisotropy: 4, useDetailMaps: true });
+    const second = buildMap(new Scene(), 'grid', { texSize: 256, anisotropy: 8, useDetailMaps: true });
+    const collectShared = (root) => {
+      const found = [];
+      root.traverse((o) => {
+        if (!o.isMesh || !o.material) return;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) {
+          for (const k of ['map', 'normalMap', 'roughnessMap']) {
+            const t = m[k];
+            if (t?.userData?.shared) found.push(t);
+          }
+        }
+      });
+      return new Set(found);
+    };
+    const setA = collectShared(first.group);
+    const setB = collectShared(second.group);
+    assert.ok(setA.size >= 8, `expected >= 8 cached procedural textures, got ${setA.size}`);
+    assert.equal(setB.size, setA.size);
+    let updatedAniso = 0;
+    for (const tex of setA) {
+      assert.ok(setB.has(tex), 'expected identical cached texture instance on second buildMap()');
+      if (tex.anisotropy === 8) updatedAniso++;
+    }
+    assert.ok(updatedAniso >= 8, `expected >= 8 cached PBR textures updated to anisotropy=8, got ${updatedAniso}`);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+});
+
+test('Effects idle draw fast-path and O(1) smokeCount bookkeeping stay exact', () => {
+  const fx = new Effects(new Group());
+  const cam = new PerspectiveCamera(75, 16 / 9, 0.05, 200);
+  cam.position.set(0, 0, 0);
+  cam.lookAt(0, 0, -1);
+  cam.updateMatrixWorld(true);
+
+  fx.draw(cam, 0.016);
+  assert.equal(fx.mesh.visible, false);
+  assert.equal(fx.smokeCount, 0);
+
+  fx.tier = 0; // maxSmoke = 4
+  for (let i = 0; i < 10; i++) {
+    const s = fx.spawn(5, new Vector3(0, 0, -6), 0x8899aa, 0.5, 0.4);
+    s.age = i * 0.02;
+  }
+  assert.equal(fx.smokeCount, 4);
+  assert.equal(fx.live.filter((f) => f.kind === 5).length, 4);
+
+  fx.draw(cam, 1.0); // age all smoke past duration
+  fx.draw(cam, 0.016); // reap expired smoke on next draw
+  assert.equal(fx.live.length, 0);
+  assert.equal(fx.smokeCount, 0);
+  assert.equal(fx.mesh.visible, false);
+
+  fx.spawn(5, new Vector3(0, 0, -6), 0x8899aa, 1.0, 0.4);
+  assert.equal(fx.smokeCount, 1);
+  fx.clear();
+  assert.equal(fx.smokeCount, 0);
+  assert.equal(fx.live.length, 0);
+});
+
+function bruteWallDistance(colliders, origin, dir, limit = 100) {
+  let best = limit;
+  if (dir.y < 0) {
+    const tFloor = -origin.y / dir.y;
+    if (tFloor >= 0 && tFloor < best) best = tFloor;
+  }
+  const ro = [origin.x, origin.y, origin.z];
+  const rd = [dir.x, dir.y, dir.z];
+  for (const b of colliders) {
+    if (b.slope) {
+      const d = rayBox(ro, rd, [b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z], b.slope);
+      if (d < best) best = d;
+      continue;
+    }
+    let tmin = -Infinity,
+      tmax = Infinity;
+    let miss = false;
+    for (let i = 0; i < 3; i++) {
+      const lo = i === 0 ? b.min.x : i === 1 ? b.min.y : b.min.z;
+      const hi = i === 0 ? b.max.x : i === 1 ? b.max.y : b.max.z;
+      if (Math.abs(rd[i]) > 1e-12) {
+        const t1 = (lo - ro[i]) / rd[i];
+        const t2 = (hi - ro[i]) / rd[i];
+        const a = t1 < t2 ? t1 : t2;
+        const c = t1 > t2 ? t1 : t2;
+        if (a > tmin) tmin = a;
+        if (c < tmax) tmax = c;
+      } else if (ro[i] < lo || ro[i] > hi) {
+        miss = true;
+        break;
+      }
+    }
+    if (miss || tmax < tmin || tmax < 0) continue;
+    const tHit = tmin >= 0 ? tmin : tmax;
+    if (tHit < best) best = tHit;
+  }
+  return best;
+}
+
+test('Spatial DDA wallDistance matches brute-force reference across 1,000 rays on all four maps', () => {
+  let seed = 1337;
+  const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  for (const id of ['grid', 'relay', 'foundry', 'citadel']) {
+    const arena = buildMap(new Scene(), id);
+    prewarmPhysics(arena);
+    for (let i = 0; i < 250; i++) {
+      const outside = i % 10 === 0;
+      const ox = (rand() * 2 - 1) * (outside ? arena.bounds + 12 : arena.bounds - 0.5);
+      const oy = 0.2 + rand() * 5.2;
+      const oz = (rand() * 2 - 1) * (outside ? arena.depth + 12 : arena.depth - 0.5);
+      const origin = new Vector3(ox, oy, oz);
+      let dir;
+      if (i % 15 === 0) {
+        dir = new Vector3(0, rand() > 0.5 ? -1 : 1, 0);
+      } else {
+        dir = new Vector3(rand() * 2 - 1, (rand() * 2 - 1) * 0.45, rand() * 2 - 1).normalize();
+      }
+      const limit = 18 + rand() * 85;
+      const fast = wallDistance(arena.colliders, origin, dir, limit);
+      const ref = bruteWallDistance(arena.colliders, origin, dir, limit);
+      assert.ok(
+        Math.abs(fast - ref) < 1e-7,
+        `${id} ray #${i}: spatial wallDistance=${fast} !== brute=${ref} (o=${origin.toArray()}, d=${dir.toArray()})`,
+      );
+    }
+  }
+});
+
+test('getCachedNavigation reuses baked map nav graph and resets transient BFS state', () => {
+  const arenaA = buildMap(new Scene(), 'grid');
+  const nav1 = getCachedNavigation(arenaA);
+  nav1.update(new Vector3(0, 0, 12));
+  const step1 = nav1.next(new Vector3(0, 0, -14), 0).clone();
+
+  const arenaB = buildMap(new Scene(), 'grid');
+  const nav2 = getCachedNavigation(arenaB);
+  assert.equal(nav2, nav1, 'expected cached Navigation graph reused for same map id');
+  assert.equal(nav2.last, -1, 'expected transient BFS state reset on cache hit');
+  nav2.update(new Vector3(0, 0, 12));
+  const step2 = nav2.next(new Vector3(0, 0, -14), 0);
+  assert.deepEqual(step2.toArray(), step1.toArray());
 });

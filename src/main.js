@@ -17,6 +17,7 @@ import {
   MODES,
   MP_MODES,
   mpGoal,
+  mpModeById,
   modeById,
   DEFAULT_SAVE,
   WEAPONS,
@@ -171,7 +172,74 @@ function hideMp() {
   mpCloseHandler = null;
 }
 let mpCloseHandler = null;
+let launchSeq = 0;
+let tipCursor = 0;
+const LOAD_TIPS = [
+  'Press E to Energy Dash across open sightlines or dodge incoming fire.',
+  'Hold crouch while sprinting to chain a low-profile tactical speed slide.',
+  'Hold right-click with the RG-7 Arc Railgun to charge a piercing rail beam.',
+  'Press T to trigger Recon Sonar and sweep enemy silhouettes through walls.',
+  'Press G to bank plasma frags off arena walls and clear upper decks.',
+  'Use floor launch pads to claim high-ground angles over central lanes.',
+];
+
+function showLoading(mapId, modeLabel, qualityLabel) {
+  const el = ui.loading;
+  if (!el) return;
+  const idx = Math.max(0, MAPS.findIndex((m) => m.id === mapId));
+  const arena = MAPS[idx] || MAPS[0];
+  const bd = $('load-backdrop');
+  if (bd) bd.style.backgroundImage = `url('./${arena.id}.jpg')`;
+  if ($('load-sector')) $('load-sector').textContent = `SECTOR 0${idx + 1} · ${arena.type.toUpperCase()}`;
+  if ($('load-map')) $('load-map').textContent = arena.name.toUpperCase();
+  if ($('load-mode')) $('load-mode').textContent = modeLabel.toUpperCase();
+  if ($('load-quality')) $('load-quality').textContent = qualityLabel.toUpperCase();
+  if ($('load-tip')) $('load-tip').textContent = LOAD_TIPS[tipCursor++ % LOAD_TIPS.length];
+  if ($('load-stage')) $('load-stage').textContent = 'INITIALIZING SYSTEMS…';
+  if ($('load-pct')) $('load-pct').textContent = '0%';
+  if ($('load-fill')) $('load-fill').style.transform = 'scaleX(0)';
+  const chips = $('load-chips');
+  if (chips) {
+    for (const c of chips.children) c.className = '';
+  }
+  el.classList.remove('fading', 'hidden');
+}
+
+function updateLoading({ stage, pct, label, doneStages }) {
+  if ($('load-stage') && label) $('load-stage').textContent = label;
+  if ($('load-pct')) $('load-pct').textContent = `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
+  if ($('load-fill')) $('load-fill').style.transform = `scaleX(${Math.max(0, Math.min(1, pct / 100))})`;
+  const chips = $('load-chips');
+  if (chips) {
+    const doneSet = new Set(doneStages || []);
+    for (const c of chips.children) {
+      const id = c.dataset.stage;
+      c.classList.toggle('done', doneSet.has(id));
+      c.classList.toggle('active', !doneSet.has(id) && id === stage);
+    }
+  }
+}
+
+function hideLoading(immediate = false) {
+  const el = ui.loading;
+  if (!el || el.classList.contains('hidden')) return;
+  if (immediate) {
+    el.classList.remove('fading');
+    el.classList.add('hidden');
+    return;
+  }
+  el.classList.add('fading');
+  setTimeout(() => {
+    if (el.classList.contains('fading')) {
+      el.classList.add('hidden');
+      el.classList.remove('fading');
+    }
+  }, 190);
+}
+
 function home() {
+  launchSeq++;
+  hideLoading(true);
   banners.clear();
   platform.clearMatch();
   hideBrowser();
@@ -698,28 +766,46 @@ function play(room = null, duel = null) {
   }
   launchMatch(room, duel);
 }
-function launchMatch(room, duel) {
+async function launchMatch(room, duel) {
+  const seq = ++launchSeq;
   breakConsumed = false;
   y8Next = false;
   challenge = duel;
   hideBrowser();
   hideMp();
-  screen = 'game';
+  screen = 'loading';
   ui.menu.classList.add('hidden');
   closeModal();
+  // Unlock Web Audio synchronously inside the user gesture before async preload slices.
   sound.start();
+  const matchMode = room ? room.mode || 'elimination' : duel ? 'overdrive' : mode;
+  const matchMap = room?.map || duel?.map || MAPS[mapIndex].id;
+  const matchSettings = duel ? { ...data.settings, difficulty: duel.difficulty } : data.settings;
+  const matchLoadout = data.loadout || 'rifle';
+  const modeInfo = (room ? mpModeById(matchMode) : null) || MODES.find((m) => m.id === matchMode);
+  const modeLabel = (room?.ffa ? 'FFA · ' : '') + (modeInfo?.name || matchMode);
+  const qualityLabel = QUALITY_PRESETS[matchSettings.quality]?.label || matchSettings.quality || 'Performance';
+  showLoading(matchMap, modeLabel, qualityLabel);
   try {
-    game.start(
-      room ? room.mode || 'elimination' : duel ? 'overdrive' : mode,
-      room?.map || duel?.map || MAPS[mapIndex].id,
-      duel ? { ...data.settings, difficulty: duel.difficulty } : data.settings,
-      data.loadout || 'rifle',
+    const started = await game.preloadAndStart(
+      matchMode,
+      matchMap,
+      matchSettings,
+      matchLoadout,
       room,
       duel ? duel.score + 25 : undefined,
+      (progress) => {
+        if (seq === launchSeq) updateLoading(progress);
+      },
+      () => seq !== launchSeq,
     );
+    if (!started || seq !== launchSeq) return;
+    screen = 'game';
+    hideLoading(false);
     platform.matchStarted(game.mode.id, game.map, game.settings.difficulty);
     if (document.hidden) game.pause();
   } catch (error) {
+    if (seq !== launchSeq) return;
     console.error(error);
     home();
     $('hud').classList.add('hidden');

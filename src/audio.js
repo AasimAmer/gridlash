@@ -119,21 +119,26 @@ export class GameAudio {
     if (!this.master) this.setup();
     this.warmCombat();
   }
-  warmCombat() {
-    if (this.warmed || typeof window === 'undefined' || !this.context) return;
-    this.warmed = true;
+  buildWarmQueue() {
+    if (this._warmQueue) return this._warmQueue;
     const queue = [];
     for (const [key, variants] of WARM_ENTRIES) {
       for (let v = 0; v < variants; v++) queue.push([key, v]);
     }
-    let i = 0;
-    const schedule = (fn) => {
-      if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 250 });
-      else setTimeout(fn, 28);
-    };
-    const step = () => {
-      if (!this.context || this.context.state === 'closed' || i >= queue.length) return;
-      const [key, v] = queue[i++];
+    this._warmQueue = queue;
+    this._warmIdx = 0;
+    return queue;
+  }
+  prewarmBatch(maxCount = 14) {
+    if (typeof window === 'undefined' || !this.context || this.context.state === 'closed') {
+      this.warmed = true;
+      return true;
+    }
+    if (!this.master) this.setup();
+    const queue = this.buildWarmQueue();
+    let done = 0;
+    while (this._warmIdx < queue.length && done < maxCount) {
+      const [key, v] = queue[this._warmIdx++];
       const id = key + ':' + v;
       if (!this.samples.has(id)) {
         try {
@@ -142,8 +147,27 @@ export class GameAudio {
           buf.getChannelData(0).set(samples);
           this.samples.set(id, buf);
         } catch {}
+        done++;
       }
-      if (i < queue.length) schedule(step);
+    }
+    if (this._warmIdx >= queue.length) {
+      this.warmed = true;
+      return true;
+    }
+    return false;
+  }
+  warmCombat() {
+    if (this.warmed || typeof window === 'undefined' || !this.context) return;
+    this.warmed = true;
+    const queue = this.buildWarmQueue();
+    const schedule = (fn) => {
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 250 });
+      else setTimeout(fn, 28);
+    };
+    const step = () => {
+      if (!this.context || this.context.state === 'closed' || this._warmIdx >= queue.length) return;
+      this.prewarmBatch(1);
+      if (this._warmIdx < queue.length) schedule(step);
     };
     schedule(step);
   }
