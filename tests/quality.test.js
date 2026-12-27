@@ -37,8 +37,8 @@ test('All four quality presets exist with monotonic GPU budget scaling', () => {
   assert.ok(ul.maxPointLights <= lo.maxPointLights && lo.maxPointLights <= md.maxPointLights && md.maxPointLights <= hi.maxPointLights);
   assert.equal(ul.shadowSize, 0);
   assert.equal(lo.shadowSize, 0);
-  assert.equal(md.shadowSize, 1024);
-  assert.equal(hi.shadowSize, 2048);
+  assert.equal(md.shadowSize, 512);
+  assert.equal(hi.shadowSize, 1024);
   assert.equal(qualityPreset('unknown').id, 'high');
   assert.equal(DEFAULT_SAVE.settings.quality, 'low');
 });
@@ -262,13 +262,13 @@ test('Effects idle draw fast-path and O(1) smokeCount bookkeeping stay exact', (
   assert.equal(fx.mesh.visible, false);
   assert.equal(fx.smokeCount, 0);
 
-  fx.tier = 0; // maxSmoke = 4
+  fx.tier = 0; // maxSmoke = 3
   for (let i = 0; i < 10; i++) {
     const s = fx.spawn(5, new Vector3(0, 0, -6), 0x8899aa, 0.5, 0.4);
     s.age = i * 0.02;
   }
-  assert.equal(fx.smokeCount, 4);
-  assert.equal(fx.live.filter((f) => f.kind === 5).length, 4);
+  assert.equal(fx.smokeCount, 3);
+  assert.equal(fx.live.filter((f) => f.kind === 5).length, 3);
 
   fx.draw(cam, 1.0); // age all smoke past duration
   fx.draw(cam, 0.016); // reap expired smoke on next draw
@@ -364,4 +364,22 @@ test('getCachedNavigation reuses baked map nav graph and resets transient BFS st
   nav2.update(new Vector3(0, 0, 12));
   const step2 = nav2.next(new Vector3(0, 0, -14), 0);
   assert.deepEqual(step2.toArray(), step1.toArray());
+});
+
+test('Effects binds a 512x256 procedural VFX atlas and culls off-FOV particles', () => {
+  const fx = new Effects(new Group());
+  const atlas = fx.mesh.material.uniforms?.uAtlas?.value;
+  assert.ok(atlas?.isDataTexture, 'expected procedural DataTexture VFX atlas');
+  assert.equal(atlas.image.width, 512);
+  assert.equal(atlas.image.height, 256);
+
+  const cam = new PerspectiveCamera(75, 16 / 9, 0.05, 200);
+  cam.position.set(0, 0, 0);
+  cam.lookAt(0, 0, -1);
+  cam.updateMatrixWorld(true);
+
+  fx.spawn(0, new Vector3(40, 0, -5), 0xffffff, 1.0, 0.4); // far outside horizontal FOV cone
+  fx.draw(cam, 0.016);
+  assert.equal(fx.mesh.geometry.drawRange.count, 0, 'off-FOV particle must not emit quads');
+  assert.equal(fx.mesh.visible, false);
 });

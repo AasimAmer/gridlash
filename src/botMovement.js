@@ -196,7 +196,13 @@ function decide(game, a, dt, dir, distance, sight, melee, speed) {
     (!s.seen && (s.mode === 'move' || s.mode === 'hold')) ||
     (s.mode === 'pursuit' && ((sight && !melee && distance < s.role.range + 2) || (arrived && distance > 3)))
   ) {
-    plan(game, a, dir, distance, sight, melee, speed);
+    // Stagger heavy multi-candidate replanning to at most 1 bot per tick to prevent frame spikes.
+    if (s.mode !== 'start' && game._planTick != null && game._lastPlanTick === game._planTick) {
+      s.timer = Math.max(s.timer, 0.02);
+    } else {
+      game._lastPlanTick = game._planTick;
+      plan(game, a, dir, distance, sight, melee, speed);
+    }
   } else if ((s.mode === 'move' || s.mode === 'peek') && arrived) {
     if (s.mode === 'peek' && !sight && a.duck > 0.04) return;
     const peeked = s.mode === 'peek';

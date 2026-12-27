@@ -342,7 +342,7 @@ function brushedAlloyMaps(detailMaps = true, anisotropy = 4) {
 
 // 1-draw-call GPU-animated ambient atmospheric particle field per arena (zero CPU per-frame loop!).
 function buildAtmosphere(id, bounds, depth) {
-  const count = id === 'foundry' ? 260 : id === 'relay' ? 220 : 170;
+  const count = id === 'foundry' ? 168 : id === 'relay' ? 142 : 110;
   const pos = new Float32Array(count * 3);
   const seed = new Float32Array(count * 3);
   let s = id === 'foundry' ? 9127 : id === 'relay' ? 5413 : 2837;
@@ -429,7 +429,8 @@ function buildAtmosphere(id, bounds, depth) {
         vec2 q = gl_PointCoord * 2.0 - 1.0;
         float r2 = dot(q, q);
         if (r2 > 1.0) discard;
-        float soft = exp(-3.4 * r2);
+        float t = 1.0 - r2;
+        float soft = t * t;
         vec3 col = mix(uColA, uColB, vMix);
         gl_FragColor = vec4(col * soft, soft * vAlpha * uOpacity);
       }`,

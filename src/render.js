@@ -988,9 +988,10 @@ export class ArenaView {
       if (env) this.world.environment = this.overlay.environment = env;
       const isBalanced = p.id === 'medium';
       const isHigh = p.id === 'high';
+      const isLow = p.id === 'low';
       this.world.environmentIntensity = theme.envIntensity + (isHigh ? 0.14 : isBalanced ? 0.14 : 0);
       this.overlay.environmentIntensity = theme.overlayEnvInt + (isHigh ? 0.1 : isBalanced ? 0.08 : 0);
-      this.fill.intensity = theme.hemiIntensity + (isHigh ? 0.22 : isBalanced ? 0.2 : 0);
+      this.fill.intensity = theme.hemiIntensity + (isHigh ? 0.22 : isBalanced ? 0.2 : isLow ? 0.08 : 0);
       this.fill.groundColor.setHex(theme.hemiGround);
       this.sun.intensity = theme.sunIntensity * (isHigh ? 1.05 : 1);
       this.overlayFill.intensity = theme.overlayHemiInt + (isHigh ? 0.16 : isBalanced ? 0.14 : 0);
@@ -1391,28 +1392,30 @@ export class ArenaView {
   }
   render(dt, actors, time, animation, hideHands, grenades = null, worldFx = null) {
     const preset = this.preset || qualityPreset(this.quality);
-    // Zero-allocation DRS when PostFX is active; NEVER call gl.setSize()/resize() mid-match on low/ultralow!
+    // Proactive fast-reacting DRS keeps PostFX locked inside 55–60 FPS before drops become visible.
     if (dt > 0.002 && dt < 0.095) {
-      this.frameAvgMs += (dt * 1000 - this.frameAvgMs) * 0.08;
+      const frameMs = dt * 1000;
+      this.frameAvgMs += (frameMs - this.frameAvgMs) * 0.12;
       if (this.postfx?.enabled) {
         const targetMs = this.targetFrameMs || 16.67;
         this.drsCooldown = Math.max(0, this.drsCooldown - dt);
-        if (this.drsCooldown <= 0) {
+        const spike = frameMs > targetMs * 1.45;
+        if (this.drsCooldown <= 0 || spike) {
           const nextDrs =
-            this.frameAvgMs > targetMs * 1.18
-              ? Math.max(preset.drsMin, this.drs - 0.06)
-              : this.frameAvgMs < targetMs * 0.88 && this.drs < 1
-                ? Math.min(1, this.drs + 0.06)
+            spike || this.frameAvgMs > targetMs * 0.92
+              ? Math.max(preset.drsMin, this.drs - (spike ? 0.08 : 0.06))
+              : this.frameAvgMs < targetMs * 0.72 && this.drs < 1
+                ? Math.min(1, this.drs + 0.04)
                 : this.drs;
           if (Math.abs(nextDrs - this.drs) > 0.02) {
             this.drs = nextDrs;
             this.postfx.setRenderScale(this.drs);
-            this.drsCooldown = 1.0;
+            this.drsCooldown = nextDrs < this.drs || spike ? 0.35 : 1.2;
           }
         }
       }
     }
-    // 4-texel-snapped sun shadow frustum paced at 30 Hz (High) / 20 Hz (Balanced) — cuts shadow passes 50% with zero edge swimming!
+    // 4-texel-snapped sun shadow frustum paced at 20 Hz (High) / 15 Hz (Balanced) — cuts shadow passes by 67–75%!
     this._frameCounter = (this._frameCounter + 1) | 0;
     const activeShadowSize = this.gl.shadowMap.enabled ? this.sun.shadow.mapSize.x : 0;
     if (activeShadowSize > 0) {
@@ -1436,7 +1439,7 @@ export class ArenaView {
         this.shadowDirty = true;
       }
       this.shadowAccum = (this.shadowAccum || 0) + dt;
-      const minInterval = preset.shadowUpdateRate > 1 ? 1 / 20 : 1 / 30;
+      const minInterval = preset.shadowUpdateRate >= 3 ? 1 / 15 : 1 / 20;
       const hasActor = actors.length > 0;
       if (bigJump || (this.shadowAccum >= minInterval && (this.shadowDirty || hasActor))) {
         this.shadowAccum = 0;
@@ -1471,10 +1474,10 @@ export class ArenaView {
         const thresh = curLow ? lodDist - 2 : lodDist + 2;
         setActorLOD(model, distSq > thresh * thresh);
       }
-      // On High/Balanced, switch bots beyond 13m (where triplanar micro-grain is <0.3px) to lite shader with 2m hysteresis.
+      // On High, switch bots beyond 9m (where triplanar micro-grain is sub-pixel) to lite shader with 2m hysteresis.
       if (!preset.botLiteShader) {
         const curLite = !!model.userData.shaderLite;
-        const sThresh = curLite ? 11 : 13;
+        const sThresh = curLite ? 7 : 9;
         setActorShaderLite(model, distSq > sThresh * sThresh);
       }
       // Stagger full 4-limb analytical 2-bone IK to 30 Hz for far (>=18m) or behind-camera bots.
@@ -1678,7 +1681,7 @@ export class ArenaView {
       const shotAge = animation.shotAge ?? Infinity;
       const shotCount = animation.shotCount ?? 0;
       const chg = animation.charge || 0;
-      const maxSmoke = id === 'shotgun' ? 2.2 : 1.85;
+      const maxSmoke = id === 'shotgun' ? 1.35 : 1.1;
       const rgVenting =
         id === 'railgun' &&
         ((shotAge >= 0.08 && shotAge < 1.35) ||
@@ -1792,7 +1795,7 @@ export class ArenaView {
 
       if (shotAge > 0.055 && shotAge < maxSmoke && this.held.userData.magazine) {
         this.smokeTimer += dt;
-        const interval = 0.055 + shotAge * 0.055;
+        const interval = 0.11 + shotAge * 0.08;
         if (this.smokeTimer >= interval) {
           this.smokeTimer = 0;
           worldMuzzle(_w0);
@@ -1801,9 +1804,9 @@ export class ArenaView {
           _w3.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
           this.effects.smokeWisp(_w0, _w3, _w2, id, 1 - shotAge / maxSmoke);
           // Second curling smoke wisp drifting out of SG-9's open right breech!
-          if (id === 'shotgun' && shotAge > 0.25 && shotAge < 1.65) {
+          if (id === 'shotgun' && shotAge > 0.25 && shotAge < 1.15) {
             _w0.addScaledVector(_w1, -0.48).addScaledVector(_w2, 0.04);
-            this.effects.smokeWisp(_w0, _w3, _w2, id, 0.72 * (1 - shotAge / 1.65));
+            this.effects.smokeWisp(_w0, _w3, _w2, id, 0.72 * (1 - shotAge / 1.15));
           }
         }
       } else if (shotAge >= maxSmoke) {

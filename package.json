@@ -12,6 +12,7 @@
     "test:online": "node tests/online.mjs",
     "preview": "vite preview --host 0.0.0.0",
     "test": "node --test tests/*.test.js",
+    "check:perf": "node --test tests/perfBudget.test.js tests/quality.test.js tests/effects.test.js",
     "test:menu": "node tests/menu.mjs",
     "release": "node tools/release.mjs",
     "dev:peer": "VITE_ROOM_TRANSPORT=peer vite --host 127.0.0.1 --port 5198"

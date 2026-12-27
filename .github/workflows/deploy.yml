@@ -30,6 +30,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run performance & quality guardrails
+        run: npm run check:perf
+
       - name: Build static peer-hosted game
         env:
           VITE_ROOM_TRANSPORT: peer

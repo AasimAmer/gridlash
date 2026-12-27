@@ -59,7 +59,7 @@
   text-shadow: 0 1px 5px #101600, 0 0 12px rgba(217, 255, 46, 0.85);
 }
 #damage-angle {
-  filter: drop-shadow(0 0 7px rgba(255, 46, 84, 0.82));
+  will-change: transform, opacity;
 }
 
 /* Trailing-drain world-space enemy health & archetype bars */
@@ -545,7 +545,6 @@
 .death-emblem svg {
   width: 2.8em;
   height: 2.8em;
-  filter: drop-shadow(0 0 10px rgba(255, 46, 84, 0.55));
 }
 .death-message h2 {
   margin: 0.06em 0 0.18em;
@@ -718,7 +717,6 @@
   height: 8.2em;
   color: var(--tone);
   stroke-width: 1.45;
-  filter: drop-shadow(0 0 1.8em rgba(var(--rgb), 0.55));
 }
 .outcome-title h2::after {
   content: '';

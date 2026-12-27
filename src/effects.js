@@ -1,3 +1,25 @@
+import {
+  AdditiveBlending,
+  BufferGeometry,
+  ClampToEdgeWrapping,
+  Color,
+  ConeGeometry,
+  DataTexture,
+  DoubleSide,
+  DynamicDrawUsage,
+  Float32BufferAttribute,
+  Group,
+  InterleavedBuffer,
+  InterleavedBufferAttribute,
+  LinearFilter,
+  Mesh,
+  MeshBasicMaterial,
+  PlaneGeometry,
+  RGBAFormat,
+  ShaderMaterial,
+  UnsignedByteType,
+  Vector3,
+} from 'three';
 import * as T from 'three';
 
 const V = T.Vector3;
@@ -212,7 +234,7 @@ export function scanMaterials(root, scan, rim = true, hitOrigin = null, hitTint 
 }
 
 export function surfaceNormal(point, colliders) {
-  const n = new V(0, 1, 0);
+  const n = _surfN.set(0, 1, 0);
   let best = Math.min(0.035, Math.abs(point.y));
   for (const { min, max, slope } of colliders) {
     if (
@@ -266,7 +288,120 @@ const xAxis = new V(),
 const _p = new V(),
   _v = new V(),
   _dir = new V(),
-  _n = new V();
+  _n = new V(),
+  _surfN = new V();
+
+function clamp01(v) {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+function smoothstep(e0, e1, x) {
+  const t = clamp01((x - e0) / (e1 - e0));
+  return t * t * (3 - 2 * t);
+}
+
+// Pre-bake ALL 8 VFX particle shapes into ONE 512x256 (4x2 x 128px) procedural DataTexture ONCE at module load.
+// Eliminates the expensive 8-branch exp()/sin()/cos()/atan()/length() fragment shader on every transparent pixel!
+// Channel packing: R = alpha, G = hotCore (or top-lit shade for smoke / emberCore for mark), B = hdrGainNorm.
+function buildVfxAtlas() {
+  const T = 128;
+  const cols = 4;
+  const rows = 2;
+  const W = T * cols;
+  const H = T * rows;
+  const data = new Uint8Array(W * H * 4);
+
+  const bakeGain = (gain) => Math.round(clamp01((gain - 0.85) / 1.95) * 255);
+  const put = (tile, x, y, a, g, hdrGain) => {
+    const col = tile & 3;
+    const row = tile >> 2;
+    const px = col * T + x;
+    const py = row * T + y;
+    const k = (py * W + px) * 4;
+    data[k] = Math.round(clamp01(a) * 255);
+    data[k + 1] = Math.round(clamp01(g) * 255);
+    data[k + 2] = bakeGain(hdrGain);
+    data[k + 3] = 255;
+  };
+
+  for (let y = 0; y < T; y++) {
+    const qy = (y + 0.5) / T * 2 - 1;
+    for (let x = 0; x < T; x++) {
+      const qx = (x + 0.5) / T * 2 - 1;
+      const r = Math.hypot(qx, qy);
+
+      // 0: glow
+      {
+        const alpha = Math.exp(-4.2 * r * r) * (1 - smoothstep(0.72, 1.0, r));
+        const hot = 1 - smoothstep(0.03, 0.34, r);
+        put(0, x, y, alpha, hot, 2.4);
+      }
+      // 1: streak
+      {
+        const d = Math.abs(qy);
+        const taper = smoothstep(-1.0, -0.08, qx) * (1 - smoothstep(0.76, 1.0, qx));
+        const alpha = (0.62 * Math.exp(-3.6 * d * d) + 1 - smoothstep(0.11, 0.44, d)) * taper;
+        const hot = (1 - smoothstep(0.02, 0.28, d)) * 0.96;
+        put(1, x, y, alpha, hot, 2.75);
+      }
+      // 2: ring
+      {
+        const d = Math.abs(r - 0.82);
+        const alpha = (1 - smoothstep(0.014, 0.16, d)) * (0.76 + 0.24 * Math.sin(6.0 * Math.atan2(qy, qx)));
+        const hot = 0.78 * (1 - smoothstep(0.01, 0.075, d));
+        put(2, x, y, alpha, hot, 2.35);
+      }
+      // 3: shard
+      {
+        const alpha = 1 - smoothstep(0.72, 1.0, Math.max(Math.abs(qx), Math.abs(qy)));
+        const hot = 0.65 * (1 - smoothstep(-1.0, 0.45, qx));
+        put(3, x, y, alpha, hot, 1.85);
+      }
+      // 4: mark (crater + rim + emberCore mask packed in G)
+      {
+        const crater = 1 - smoothstep(0.28, 0.96, r);
+        const rimScorch = smoothstep(0.35, 0.65, r) * (1 - smoothstep(0.68, 0.98, r));
+        const ember = 1 - smoothstep(0.04, 0.5, r);
+        const alpha = clamp01(crater + rimScorch * 0.4);
+        put(4, x, y, alpha, ember, 1.0);
+      }
+      // 5: smoke (turbulent volumetric puff; G packs top-lit brightness factor)
+      {
+        const turb = 0.82 + 0.1 * Math.sin(qx * 5.2 + qy * 3.8) + 0.08 * Math.cos(qy * 4.8 - qx * 4.2);
+        const nr = r / turb;
+        const alpha = Math.exp(-2.0 * nr * nr) * (1 - smoothstep(0.55, 1.0, nr));
+        const shadeTop = 0.82 + 0.28 * clamp01(qy * 0.5 + 0.5);
+        put(5, x, y, alpha, shadeTop / 1.1, 0.88);
+      }
+      // 6: casing
+      {
+        const boxMask = 1 - smoothstep(0.64, 0.95, Math.max(Math.abs(qx) * 0.8, Math.abs(qy) * 1.7));
+        const hot = (1 - smoothstep(0.0, 0.55, Math.abs(qy) * 1.7)) * 0.62;
+        put(6, x, y, boxMask, hot, 2.1);
+      }
+      // 7: laser (end fade baked on X, crisp core + soft halo on Y)
+      {
+        const d = Math.abs(qy);
+        const core = 1 - smoothstep(0.04, 0.24, d);
+        const halo = Math.exp(-4.8 * d * d) * 0.62;
+        const endFade = smoothstep(-1.0, -0.92, qx) * (1 - smoothstep(0.96, 1.0, qx));
+        const alpha = (core + halo) * endFade;
+        const hot = core * 0.85;
+        put(7, x, y, alpha, hot, 2.6);
+      }
+    }
+  }
+
+  const tex = new DataTexture(data, W, H, RGBAFormat, UnsignedByteType);
+  tex.minFilter = LinearFilter;
+  tex.magFilter = LinearFilter;
+  tex.wrapS = ClampToEdgeWrapping;
+  tex.wrapT = ClampToEdgeWrapping;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const vfxAtlas = buildVfxAtlas();
 
 function layer() {
   const geo = new T.BufferGeometry();
@@ -289,71 +424,51 @@ function layer() {
     side: T.DoubleSide,
     forceSinglePass: true,
     toneMapped: false,
+    uniforms: { uAtlas: { value: vfxAtlas } },
     vertexShader: `
       attribute vec4 rgba; attribute float kind;
-      varying vec4 shade; varying float style; varying highp vec2 q;
-      varying highp float vLaserY; varying highp float vLaserW;
+      varying vec4 shade; varying float style; varying highp vec2 vAtlasUv;
       void main(){
-        shade=rgba; style=kind; q=uv;
-        vLaserY=uv.y; vLaserW=max(abs(uv.y), 0.0001);
-        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+        shade = rgba;
+        style = kind;
+        float tile = floor(kind + 0.5);
+        float col = mod(tile, 4.0);
+        float row = floor(tile * 0.25);
+        // Normalize laser beam uv.y (which stores +/- half-width) onto [-1, 1] inside its tile.
+        vec2 q = kind > 6.5 ? vec2(uv.x, uv.y < 0.0 ? -1.0 : 1.0) : uv;
+        vec2 localUv = q * 0.5 + 0.5;
+        // Inset by 1.5 texels inside each 128x128 tile to prevent bilinear atlas bleed.
+        vec2 pad = vec2(1.5 / 512.0, 1.5 / 256.0);
+        vec2 tileMin = vec2(col * 0.25, row * 0.5) + pad;
+        vec2 tileSpan = vec2(0.25, 0.5) - pad * 2.0;
+        vAtlasUv = tileMin + localUv * tileSpan;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: `
       precision mediump float;
-      varying vec4 shade; varying float style; varying highp vec2 q;
-      varying highp float vLaserY; varying highp float vLaserW;
+      uniform sampler2D uAtlas;
+      varying vec4 shade; varying float style; varying highp vec2 vAtlasUv;
       void main(){
-        float r = length(q), alpha = 1.0, hot = 0.0, hdrGain = 1.0;
+        vec3 s = texture2D(uAtlas, vAtlasUv).rgb;
+        float a = s.r * shade.a;
+        if (a < 0.012) discard;
         vec3 baseCol = shade.rgb;
-        if (style < 0.5) {
-          alpha = exp(-4.2 * r * r) * (1.0 - smoothstep(0.72, 1.0, r));
-          hot = 1.0 - smoothstep(0.03, 0.34, r);
-          hdrGain = 2.4;
-        } else if (style < 1.5) {
-          float d = abs(q.y);
-          float taper = smoothstep(-1.0, -0.08, q.x) * (1.0 - smoothstep(0.76, 1.0, q.x));
-          alpha = (0.62 * exp(-3.6 * d * d) + 1.0 - smoothstep(0.11, 0.44, d)) * taper;
-          hot = (1.0 - smoothstep(0.02, 0.28, d)) * 0.96;
-          hdrGain = 2.75;
-        } else if (style < 2.5) {
-          float d = abs(r - 0.82);
-          alpha = (1.0 - smoothstep(0.014, 0.16, d)) * (0.76 + 0.24 * sin(6.0 * atan(q.y, q.x)));
-          hot = 0.78 * (1.0 - smoothstep(0.01, 0.075, d));
-          hdrGain = 2.35;
-        } else if (style < 3.5) {
-          alpha = 1.0 - smoothstep(0.72, 1.0, max(abs(q.x), abs(q.y)));
-          hot = 0.65 * (1.0 - smoothstep(-1.0, 0.45, q.x));
-          hdrGain = 1.85;
-        } else if (style < 4.5) {
-          float crater = 1.0 - smoothstep(0.28, 0.96, r);
-          float rimScorch = smoothstep(0.35, 0.65, r) * (1.0 - smoothstep(0.68, 0.98, r));
-          float emberCore = (1.0 - smoothstep(0.04, 0.5, r)) * smoothstep(0.38, 0.95, shade.a);
-          alpha = clamp(crater + rimScorch * 0.4, 0.0, 1.0);
-          baseCol = mix(shade.rgb, vec3(2.2, 0.72, 0.18), emberCore);
-          hot = emberCore * 0.65;
-          hdrGain = 1.0 + emberCore * 1.6;
-        } else if (style < 5.5) {
-          float turb = 0.82 + 0.10 * sin(q.x * 5.2 + q.y * 3.8) + 0.08 * cos(q.y * 4.8 - q.x * 4.2);
-          float nr = r / turb;
-          alpha = exp(-2.0 * nr * nr) * (1.0 - smoothstep(0.55, 1.0, nr));
-          baseCol *= 0.82 + 0.28 * clamp(q.y * 0.5 + 0.5, 0.0, 1.0);
-          hdrGain = 0.88;
-        } else if (style < 6.5) {
-          float boxMask = 1.0 - smoothstep(0.64, 0.95, max(abs(q.x) * 0.8, abs(q.y) * 1.7));
-          alpha = boxMask;
-          hot = (1.0 - smoothstep(0.0, 0.55, abs(q.y) * 1.7)) * 0.62;
-          hdrGain = 2.1;
-        } else {
-          float d = abs(vLaserY / max(vLaserW, 0.0001));
-          float core = 1.0 - smoothstep(0.04, 0.24, d);
-          float halo = exp(-4.8 * d * d) * 0.62;
-          float endFade = smoothstep(-1.0, -0.92, q.x) * (1.0 - smoothstep(0.96, 1.0, q.x));
-          alpha = (core + halo) * endFade;
-          hot = core * 0.85;
-          hdrGain = 2.6;
+        float hot = s.g;
+        float hdrGain = 0.85 + s.b * 1.95;
+        if (style > 3.5 && style < 5.5) {
+          if (style < 4.5) {
+            float emberCore = s.g * smoothstep(0.38, 0.95, shade.a);
+            baseCol = mix(baseCol, vec3(2.2, 0.72, 0.18), emberCore);
+            hot = emberCore * 0.65;
+            hdrGain = 1.0 + emberCore * 1.6;
+          } else {
+            baseCol *= s.g * 1.1;
+            hot = 0.0;
+            hdrGain = 0.88;
+          }
         }
         vec3 col = mix(baseCol, vec3(1.0), hot) * hdrGain;
-        gl_FragColor = vec4(col, clamp(alpha * shade.a, 0.0, 1.0));
+        gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
       }`,
   });
   const mesh = new T.Mesh(geo, mat);
@@ -426,7 +541,7 @@ export class Effects {
     let slot = null;
     let reused = false;
     if (kind === shape.smoke) {
-      const maxSmoke = this.tier === 0 ? 4 : this.tier === 1 ? 10 : this.tier === 2 ? 18 : 26;
+      const maxSmoke = this.tier === 0 ? 3 : this.tier === 1 ? 6 : this.tier === 2 ? 10 : 14;
       if (this.smokeCount >= maxSmoke) {
         let oldestIdx = -1;
         let oldestFrac = -1;
@@ -495,7 +610,7 @@ export class Effects {
     _p.copy(origin).addScaledVector(forward, 0.04);
     this.spawn(shape.glow, _p, color, heavy ? 0.11 : 0.075, 0.28 * sz);
 
-    const smokeCount = this.low ? 3 : heavy ? 7 : 5;
+    const smokeCount = this.low ? 2 : heavy ? 4 : 3;
     _p.copy(origin).addScaledVector(forward, 0.08);
     for (let i = 0; i < smokeCount; i++) {
       const side = i % 2 === 0 ? 1 : -1;
@@ -519,7 +634,7 @@ export class Effects {
       f.spin = i * 1.9;
     }
 
-    const sparkCount = this.low ? 4 : heavy ? 16 : 10;
+    const sparkCount = this.low ? 3 : heavy ? 9 : 6;
     _p.copy(origin).addScaledVector(forward, 0.04);
     for (let i = 0; i < sparkCount; i++) {
       const f = this.spawn(
@@ -607,7 +722,7 @@ export class Effects {
     const ring = this.spawn(shape.ring, _p, ch > 0.7 ? 0xffe26a : tint, 0.2, 0.48 - ch * 0.12);
     ring.hasNormal = true;
     ring.normal.copy(forward);
-    const fan = this.low ? 10 : 24;
+    const fan = this.low ? 8 : 14;
     const spreadBase = (0.34 - ch * 0.17);
     for (let i = 0; i < fan; i++) {
       const ang = (i / fan) * Math.PI * 2;
@@ -629,7 +744,7 @@ export class Effects {
       f.gravity = 5.5;
     }
     if (!this.low) {
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < 3; i++) {
         _p.copy(origin).addScaledVector(forward, 0.3 + i * 0.11);
         const s = this.spawn(shape.smoke, _p, i % 2 === 0 ? 0xc2a890 : 0x909aa8, 0.78, 0.22 + i * 0.03);
         s.hasVel = true;
@@ -708,7 +823,7 @@ export class Effects {
     const wZ = _dir.x * vY - _dir.y * vX;
 
     if (!this.low) {
-      const segs = Math.min(28, Math.max(10, Math.floor(dist / 2.2)));
+      const segs = Math.min(16, Math.max(8, Math.floor(dist / 3.2)));
       const rad = 0.16 * pwr;
       for (let i = 0; i < segs; i++) {
         const f0 = i / segs;
@@ -731,19 +846,19 @@ export class Effects {
       }
     }
 
-    const gates = this.low ? 3 : Math.min(9, Math.max(3, Math.floor(dist / 5.5)));
+    const gates = this.low ? 2 : Math.min(5, Math.max(3, Math.floor(dist / 8.5)));
     for (let i = 1; i <= gates; i++) {
       _p.lerpVectors(from, to, i / (gates + 1));
-      const r = this.spawn(shape.ring, _p, core, 0.62, (0.72 + (i % 2) * 0.22) * pwr);
+      const r = this.spawn(shape.ring, _p, core, 0.58, (0.68 + (i % 2) * 0.2) * pwr);
       r.hasNormal = true;
       r.normal.copy(_dir);
-      if (!this.low) {
-        const s = this.spawn(shape.smoke, _p, 0x86e8dc, 0.92, 0.26);
+      if (!this.low && (i & 1) === 1) {
+        const s = this.spawn(shape.smoke, _p, 0x86e8dc, 0.8, 0.22);
         s.hasVel = true;
         s.velocity.set((Math.random() - 0.5) * 0.6, 0.65, (Math.random() - 0.5) * 0.6);
         s.drag = 2.0;
-        s.grow = 2.5;
-        s.alpha = 0.36;
+        s.grow = 2.2;
+        s.alpha = 0.34;
         s.spin = i * 2.3;
       }
     }
@@ -765,7 +880,7 @@ export class Effects {
       r.hasNormal = true;
       r.normal.copy(normal);
     }
-    const sparks = this.low ? 8 : 22;
+    const sparks = this.low ? 6 : 12;
     for (let i = 0; i < sparks; i++) {
       _v.randomDirection();
       if (_v.dot(normal) < 0) _v.reflect(normal);
@@ -776,7 +891,7 @@ export class Effects {
       f.gravity = 9.5;
     }
     if (this.tier > 0) {
-      const smokeCount = this.tier === 1 ? 2 : 6;
+      const smokeCount = this.tier === 1 ? 1 : 3;
       for (let i = 0; i < smokeCount; i++) {
         const s = this.spawn(shape.smoke, _p, 0x9ceee4, 0.92 + Math.random() * 0.35, 0.24 + Math.random() * 0.1);
         s.hasVel = true;
@@ -848,18 +963,16 @@ export class Effects {
       m.hasNormal = true;
       m.normal.copy(up);
     }
-    // 2) Blinding HDR plasma core fireball + triple expanding shockwave rings!
-    this.spawn(shape.glow, pos, 0xffffff, 0.22, 3.6);
-    this.spawn(shape.glow, pos, 0x2ce8ff, 0.42, 4.8);
-    this.spawn(shape.glow, pos, 0xff9030, 0.34, 3.2);
-    const groundRing = this.spawn(shape.ring, pos, 0x38eeff, 0.48, 6.2);
+    // 2) HDR plasma core fireball + dual expanding shockwave rings!
+    this.spawn(shape.glow, pos, 0xffffff, 0.22, 2.8);
+    this.spawn(shape.glow, pos, 0x2ce8ff, 0.38, 3.8);
+    const groundRing = this.spawn(shape.ring, pos, 0x38eeff, 0.44, 5.4);
     groundRing.hasNormal = true;
     groundRing.normal.copy(up);
-    this.spawn(shape.ring, pos, 0xffb848, 0.36, 4.4);
-    this.spawn(shape.ring, pos, 0xffffff, 0.24, 3.0);
+    this.spawn(shape.ring, pos, 0xffb848, 0.34, 3.8);
 
-    // 3) Huge radial shower of 36 molten plasma sparks & shrapnel debris shards!
-    const sparks = this.low ? 14 : 36;
+    // 3) Radial shower of molten plasma sparks & shrapnel debris shards!
+    const sparks = this.low ? 10 : 20;
     for (let i = 0; i < sparks; i++) {
       _v.randomDirection();
       _v.y = Math.abs(_v.y) * 0.85 + 0.22;
@@ -877,8 +990,8 @@ export class Effects {
       f.spin = i * 2.1;
     }
 
-    // 4) Billowing dark-charcoal & illuminated plasma-smoke blast plume!
-    const clouds = this.low ? 5 : 11;
+    // 4) Billowing plasma-smoke blast plume!
+    const clouds = this.low ? 4 : 6;
     for (let i = 0; i < clouds; i++) {
       const ang = (i * Math.PI * 2) / clouds + Math.random() * 0.4;
       const spd = 2.2 + Math.random() * 4.5;
@@ -887,8 +1000,8 @@ export class Effects {
         shape.smoke,
         _p,
         i % 3 === 0 ? 0x7098bc : 0x384658,
-        1.15 + Math.random() * 0.65,
-        0.62 + Math.random() * 0.42,
+        1.0 + Math.random() * 0.5,
+        0.48 + Math.random() * 0.28,
       );
       s.hasVel = true;
       s.velocity.set(Math.cos(ang) * spd, 1.8 + Math.random() * 3.4, Math.sin(ang) * spd);
@@ -1040,7 +1153,7 @@ export class Effects {
       }
     }
 
-    const count = (this.low ? 8 : 22) + (head ? 10 : armor ? 6 : 0);
+    const count = (this.low ? 5 : 12) + (head ? 5 : armor ? 3 : 0);
     for (let i = 0; i < count; i++) {
       _v.randomDirection();
       if (_v.dot(normal) < 0) _v.reflect(normal);
@@ -1058,7 +1171,7 @@ export class Effects {
       f.spin = i * 2.4;
     }
 
-    const puffs = this.low ? 2 : armor ? 4 : 5;
+    const puffs = this.low ? 1 : armor ? 2 : 3;
     _n.copy(_p).addScaledVector(normal, 0.05);
     for (let i = 0; i < puffs; i++) {
       const s = this.spawn(
@@ -1373,17 +1486,24 @@ export class Effects {
           center.addScaledVector(f.velocity, age);
           center.y -= 0.5 * f.gravity * age * age;
         }
-        const depth =
-          (center.x - camX) * zAxis.x +
-          (center.y - camY) * zAxis.y +
-          (center.z - camZ) * zAxis.z;
+        const dx = center.x - camX,
+          dy = center.y - camY,
+          dz = center.z - camZ;
+        const depth = dx * zAxis.x + dy * zAxis.y + dz * zAxis.z;
         if (depth < (f.kind === shape.smoke ? 0.22 : 0.15)) {
           f.age += dt;
           continue;
         }
+        const rx = dx * xAxis.x + dy * xAxis.y + dz * xAxis.z;
+        const ry = dx * yAxis.x + dy * yAxis.y + dz * yAxis.z;
+        const cullPad = size * 3.5;
+        if (Math.abs(rx) > depth * 1.75 + cullPad || Math.abs(ry) > depth * 1.15 + cullPad) {
+          f.age += dt;
+          continue;
+        }
         if (f.kind === shape.smoke) {
-          const dist = camera.position.distanceTo(center);
-          const r = Math.min(size * (1 + (f.grow || 2.2) * Math.sqrt(t)), dist * 0.24);
+          const dist = Math.hypot(dx, dy, dz);
+          const r = Math.min(size * (1 + (f.grow || 2.2) * Math.sqrt(t)), dist * 0.145);
           const a = f.spin + age * 1.1;
           const ca = Math.cos(a) * r,
             sa = Math.sin(a) * r;
@@ -1425,26 +1545,34 @@ export class Effects {
           across.copy(yAxis).multiplyScalar(ca * r * 0.72).addScaledVector(xAxis, -sa * r * 0.72);
         }
       } else {
-        const depth =
-          (center.x - camX) * zAxis.x +
-          (center.y - camY) * zAxis.y +
-          (center.z - camZ) * zAxis.z;
+        const dx = center.x - camX,
+          dy = center.y - camY,
+          dz = center.z - camZ;
+        const depth = dx * zAxis.x + dy * zAxis.y + dz * zAxis.z;
         if (depth < (f.kind === shape.mark ? -0.5 : 0.22)) {
           f.age += dt;
           continue;
+        }
+        if (f.kind !== shape.mark) {
+          const rx = dx * xAxis.x + dy * xAxis.y + dz * xAxis.z;
+          const ry = dx * yAxis.x + dy * yAxis.y + dz * yAxis.z;
+          if (Math.abs(rx) > depth * 1.75 + size || Math.abs(ry) > depth * 1.15 + size) {
+            f.age += dt;
+            continue;
+          }
         }
         let r = size;
         if (f.kind === shape.mark) {
           fade = Math.min(0.96, (1 - t) * 2.6);
         } else {
-          const dist = camera.position.distanceTo(center);
-          if (f.kind === shape.ring) r = Math.min(r * (1 - 0.84 * fade * fade), dist * 0.58);
+          const dist = Math.hypot(dx, dy, dz);
+          if (f.kind === shape.ring) r = Math.min(r * (1 - 0.84 * fade * fade), dist * 0.4);
           if (f.kind === shape.glow) {
-            r = Math.min(r * (1 - 0.38 * t), dist * 0.42);
+            r = Math.min(r * (1 - 0.38 * t), dist * 0.26);
             fade *= clamp((dist - 0.25) / 0.35, 0, 1);
           }
           if (f.kind === shape.smoke) {
-            r = Math.min(r, dist * 0.24);
+            r = Math.min(r, dist * 0.145);
             fade *= clamp((dist - 0.35) / 0.55, 0, 1);
           }
         }

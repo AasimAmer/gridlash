@@ -56,7 +56,11 @@ const _bDir = new V(),
   _bMuzzle = new V(),
   _bLine = new V(),
   _bImpact = new V(),
-  _hitOff = new V();
+  _hitOff = new V(),
+  _fRand = new V(),
+  _fNeg = new V(),
+  _fBlast = new V(),
+  _fTarget = new V();
 const stock = () =>
   Object.fromEntries(WEAPON_IDS.map((id) => [id, { ammo: WEAPONS[id].mag, reserve: WEAPONS[id].reserve }]));
 const choose = (items) => items[Math.floor(Math.random() * items.length)];
@@ -840,7 +844,7 @@ export class Game {
       p.shotCharge = power;
       p.shotFov = 4.2 * power;
       p.blastShake = Math.max(p.blastShake || 0, 0.26 * power);
-      dir.addScaledVector(new V().randomDirection(), spread * Math.random()).normalize();
+      dir.addScaledVector(_fRand.randomDirection(), spread * Math.random()).normalize();
       p.recoil = 1;
       p.kickVelocity += 0.036 * power * Math.E * 32 * (1 - p.aim * 0.52);
       const start = muzzleStart();
@@ -860,7 +864,7 @@ export class Game {
       }
       if (res.wallDistance < s.range) {
         if (this.view.effects?.railImpact) {
-          this.view.effects.railImpact(res.end, dir.clone().negate());
+          this.view.effects.railImpact(res.end, _fNeg.copy(dir).negate());
         } else {
           this.view.impact(res.end);
         }
@@ -876,7 +880,7 @@ export class Game {
     }
 
     // 3) Standard hitscan firearms & melee.
-    dir.addScaledVector(new V().randomDirection(), spread * Math.random()).normalize();
+    dir.addScaledVector(_fRand.randomDirection(), spread * Math.random()).normalize();
     const { end, distance, hit, head } = trace(
       this.arena.colliders,
       this.online ? [] : this.actors,
@@ -948,11 +952,11 @@ export class Game {
       p.blastShake = Math.max(p.blastShake || 0, (1 - pDist / 15) ** 1.35);
     }
     const radius = 7.0;
-    const blastEye = pos.clone();
+    const blastEye = _fBlast.copy(pos);
     blastEye.y += 0.28;
     for (const a of this.actors) {
       if (!a.health || a.team === p.team) continue;
-      const targetEye = a.pos.clone();
+      const targetEye = _fTarget.copy(a.pos);
       targetEye.y += 1.05;
       const d = targetEye.distanceTo(blastEye);
       if (d > radius || !visible(this.arena.colliders, blastEye, targetEye)) continue;
@@ -967,7 +971,7 @@ export class Game {
       a.hitBack = 1;
       a.hitHead = false;
       a.hitPower = 1.85;
-      a.hitPos = targetEye;
+      a.hitPos = a.hitPos ? a.hitPos.copy(targetEye) : targetEye.clone();
       this.view.impact(targetEye, a.team, false);
       if (!this.paused) this.sound.hit(false);
       this.hud.hit(false, !a.health, dmg);
@@ -1015,6 +1019,7 @@ export class Game {
     const p = this.player,
       k = this.keys;
     this.elapsed += dt;
+    this._planTick = ((this._planTick || 0) + 1) | 0;
     if (this.run) {
       const remaining = this.mode.seconds - this.elapsed;
       if (remaining <= 1e-8) {
@@ -1465,7 +1470,7 @@ export class Game {
       if (this.hitstop > 0) {
         this.hitstop -= dt;
       } else {
-        const steps = dt > 0.025 ? Math.min(3, Math.ceil(dt * 45)) : 1;
+        const steps = dt > 0.034 ? 2 : 1;
         for (let i = 0; i < steps && this.active; i++) this.tick(dt / steps);
       }
       if (this.active) this.render(dt);

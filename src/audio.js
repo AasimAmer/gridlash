@@ -278,21 +278,7 @@ export class GameAudio {
       filter.Q.value = -2;
       gain.connect(filter);
       output = filter;
-      let p = null;
-      const maxHrtf = this.mobile ? 0 : MAX_HRTF;
-      if (this.hrtfCount < maxHrtf) {
-        p = c.createPanner?.();
-        if (p?.positionX) {
-          p.panningModel = 'HRTF';
-          p.rolloffFactor = 0; // Our distance curve also handles obstruction and range.
-          voice.isHrtf = true;
-          this.hrtfCount++;
-        } else {
-          p = c.createStereoPanner?.();
-        }
-      } else {
-        p = c.createStereoPanner?.();
-      }
+      let p = c.createStereoPanner?.() || null;
       if (p) {
         filter.connect(p);
         output = p;
@@ -306,7 +292,9 @@ export class GameAudio {
       gain.connect(output);
     }
     output.connect(this.bus);
-    const wetScale = this.mobile ? (this.quality === 'ultralow' ? 0 : this.quality === 'low' ? 0.5 : 1) : 1;
+    const lowPrioVerb = key.startsWith('impact/') || key.startsWith('casing/') || key.startsWith('step/');
+    const wetScale =
+      this.quality === 'ultralow' || this.quality === 'low' || lowPrioVerb ? 0 : 1;
     if (wet && wetScale > 0) {
       const send = c.createGain();
       send.gain.value = wet * wetScale * this.roomLevel;

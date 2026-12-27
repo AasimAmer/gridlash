@@ -16,7 +16,7 @@ export const GRADES = {
     bloomThreshold: 1.12,
     bloomStrength: 0.34,
     vignette: 0.1,
-    chroma: 0.00055,
+    chroma: 0,
   },
   relay: {
     // Refined Quantum Twilight Reactor: lifted cool-slate twilight concrete, tasteful soft reactor bloom,
@@ -31,7 +31,7 @@ export const GRADES = {
     bloomThreshold: 1.16,
     bloomStrength: 0.27,
     vignette: 0.1,
-    chroma: 0.00055,
+    chroma: 0,
   },
   foundry: {
     // Orbital Industrial Forge (Titanfall / Blade Runner Teal & Orange):
@@ -46,7 +46,7 @@ export const GRADES = {
     bloomThreshold: 1.06,
     bloomStrength: 0.38,
     vignette: 0.12,
-    chroma: 0.0006,
+    chroma: 0,
   },
   citadel: {
     // Cryo-Obsidian Orbital Telemetry Spire: luminous glacial sapphire shadows + crisp golden-white arctic light.
@@ -60,7 +60,7 @@ export const GRADES = {
     bloomThreshold: 1.1,
     bloomStrength: 0.35,
     vignette: 0.11,
-    chroma: 0.00055,
+    chroma: 0,
   },
 };
 
@@ -238,7 +238,9 @@ vec3 acesFilmic(vec3 x) {
 }
 
 vec3 linearToSRGB(vec3 c) {
-  vec3 hi = 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055;
+  vec3 s1 = sqrt(max(c, 0.0));
+  vec3 s2 = sqrt(s1);
+  vec3 hi = 1.055 * (s1 * mix(vec3(1.0), s2, 0.167)) - 0.055;
   vec3 lo = c * 12.92;
   return mix(hi, lo, step(c, vec3(0.0031308)));
 }
@@ -319,13 +321,16 @@ void main() {
 
   // Sleek peripheral radial sprint / slide / boost speed-lines exclusively along the outer screen rim!
   if (uSpeedLines > 0.01) {
-    float rad = length(centered * vec2(1.45, 1.0));
-    float ang = atan(centered.y, centered.x);
-    float ray1 = pow(max(0.0, sin(ang * 34.0 + sin(ang * 7.0) * 1.6)), 10.0);
-    float ray2 = pow(max(0.0, cos(ang * 58.0 - uTime * 3.5)), 14.0);
-    float streakAnim = 0.55 + 0.45 * sin(rad * 18.0 - uTime * 28.0 + ang * 5.0);
-    float rimMask = smoothstep(0.42, 0.88, rad) * (ray1 * 0.65 + ray2 * 0.55) * streakAnim * uSpeedLines;
-    col = clamp(col + vec3(0.55, 0.86, 1.0) * rimMask * 0.26, 0.0, 1.0);
+    vec2 sc = centered * vec2(1.45, 1.0);
+    float rad = length(sc);
+    vec2 dir = sc / max(rad, 0.0001);
+    float a1 = sin(dir.x * 18.0 + dir.y * 22.0);
+    float a2 = cos(dir.x * 28.0 - dir.y * 24.0 + uTime * 3.5);
+    float r1a = a1 * a1; r1a *= r1a; r1a *= r1a;
+    float r2a = a2 * a2; r2a *= r2a; r2a *= r2a;
+    float streakAnim = 0.58 + 0.42 * sin(rad * 16.0 - uTime * 26.0);
+    float rimMask = smoothstep(0.42, 0.88, rad) * (r1a * 0.65 + r2a * 0.55) * streakAnim * uSpeedLines;
+    col = clamp(col + vec3(0.55, 0.86, 1.0) * rimMask * 0.24, 0.0, 1.0);
   }
 
   // Interleaved Gradient Noise micro-dither eliminates 8-bit sky/fog gradient banding cleanly.
@@ -524,10 +529,10 @@ export class PostFX {
     });
     this.compMat.uniforms.uFxaa.value = this.useMsaa ? 0 : 1;
 
-    // Smart bloom mip-0 cap preserves exact aspect ratio & soft optical glow while cutting
-    // High bloom fillrate by ~60-75% on high-DPI displays.
-    const levels = isLite ? 2 : 3;
-    const maxBloomW = isLite ? 420 : 640;
+    // Smart lean bloom mip pyramid cuts post-processing passes by 50%:
+    // Balanced (lite) = 2 passes total (prefilter -> composite), High = 4 passes total.
+    const levels = isLite ? 1 : 2;
+    const maxBloomW = isLite ? 320 : 448;
     let bw = Math.min(maxBloomW, Math.max(2, isLite ? w >> 2 : w >> 1));
     let bh = Math.max(2, Math.round(bw * (h / w)));
     for (let i = 0; i < levels; i++) {
@@ -619,21 +624,23 @@ export class PostFX {
       passes++;
     }
 
-    // 3) Progressive tent upsample.
-    quad.material = this.upMat;
-    const weights = levels === 2 ? [0.76] : [0.76, 0.7];
+    // 3) Progressive tent upsample (skipped completely on 1-level lite bloom!).
     let low = this.downRTs[levels - 1];
-    for (let i = levels - 2; i >= 0; i--) {
-      const high = this.downRTs[i];
-      const dst = this.upRTs[i];
-      this.upMat.uniforms.tLow.value = low.texture;
-      this.upMat.uniforms.tHigh.value = high.texture;
-      this.upMat.uniforms.uTexel.value.set(1 / low.width, 1 / low.height);
-      this.upMat.uniforms.uWeight.value = weights[i];
-      gl.setRenderTarget(dst);
-      gl.render(this.scene, this.camera);
-      low = dst;
-      passes++;
+    if (levels > 1) {
+      quad.material = this.upMat;
+      const weights = levels === 2 ? [0.76] : [0.76, 0.7];
+      for (let i = levels - 2; i >= 0; i--) {
+        const high = this.downRTs[i];
+        const dst = this.upRTs[i];
+        this.upMat.uniforms.tLow.value = low.texture;
+        this.upMat.uniforms.tHigh.value = high.texture;
+        this.upMat.uniforms.uTexel.value.set(1 / low.width, 1 / low.height);
+        this.upMat.uniforms.uWeight.value = weights[i];
+        gl.setRenderTarget(dst);
+        gl.render(this.scene, this.camera);
+        low = dst;
+        passes++;
+      }
     }
 
     // 4) Final sci-fi cinematic color grade + optional inline FXAA + ACES composite directly to screen.
